@@ -156,6 +156,7 @@ button:focus-visible{outline:2px solid var(--yel);outline-offset:2px}
  body:has(#gstage) .ghelp{display:none}
  body:has(#gstage) .acts{position:fixed;right:calc(4px + env(safe-area-inset-right,0px));top:50%;transform:translateY(-50%);z-index:6;display:flex;flex-direction:column;gap:4px;margin:0!important}
  body:has(#gstage) .acts .btn{padding:5px 6px;font-size:10px;line-height:1.1;opacity:.8;min-width:84px;-webkit-user-select:none;user-select:none;touch-action:none}
+ body:has(#gstage) .acts [data-k="q"],body:has(#gstage) .acts [data-k="e"],body:has(#gstage) .acts [data-k="r"],body:has(#gstage) .acts [data-k="f"],body:has(#gstage) .acts [data-k="z"],body:has(#gstage) .acts [data-k="x"]{display:none}
  #grot{display:none;position:absolute;left:0;right:0;top:8px;text-align:center;color:var(--yel);font-weight:700;font-size:14px;text-shadow:0 1px 4px #000;pointer-events:none;z-index:7}
 }
 @media (pointer:coarse) and (orientation:portrait){#grot{display:block}}
@@ -1517,8 +1518,8 @@ function guestPost(){const tn=now();
 /* ---------- downed / revive / end ---------- */
 function reviveTick(dt){const p=G.p;let n=0;for(const r of aliveMates())if(Math.hypot(r.x-p.x,r.y-p.y)<95)n++;
  if(n)G.rvp=(G.rvp||0)+dt*(1+.5*(n-1));else G.rvp=Math.max(0,(G.rvp||0)-dt*.6);
- if(G.rvp>=3){G.down=0;G.rvp=0;p.hp=p.max*.35;p.inv=2.5;G.ban={t:2.5,s:'REVIVED!'};sfx('level');return}
- if(!aliveMates().length){N.ad=(N.ad||0)+dt;if(N.ad>1.5)finish()}else N.ad=0}
+ if(G.rvp>=3){G.down=0;G.rvp=0;N.dwn=0;N.ad=0;G.cd[0]=G.cd[1]=0;G.dcd=0;G.atk=0;p.hp=p.max*.35;p.inv=2.5;G.ban={t:2.5,s:'REVIVED!'};sfx('level');return}
+ N.dwn=(N.dwn||0)+dt;if(N.dwn>300&&(!N.host||!aliveMates().length))finish('You were down for 5 minutes')}
 const _end=endRun;
 function finish(msg){if(!G||N.over)return;if(msg)toast(msg);N.over=1;G.down=0;G.dead=true;save();_end();patchEnd();if(N.host)setP({ov:1,e:'',q:'',kd:null,bt:null});lobbyAd()}
 function patchEnd(){const m=$('modal'),ag=m.querySelector('#ag');if(ag){ag.textContent=N.gr?'Back to co-op lobby':'Menu';ag.onclick=()=>{m.classList.remove('on');go(N.gr?'coop':'menu')}}
@@ -1526,7 +1527,7 @@ function patchEnd(){const m=$('modal'),ag=m.querySelector('#ag');if(ag){ag.textC
 endRun=function(){if(!N.run||!G||N.over)return _end();
  if(G.down){G.dead=false;return}
  if(!G.rv&&UL('rev')>0)return _end();
- if(aliveMates().length){G.dead=false;G.down=1;G.rvp=0;G.p.hp=0;G.p.inv=1e9;G.ban={t:3,s:'YOU ARE DOWN!'};sfx('hurt');shake(1);return}
+ if(true){G.dead=false;G.down=1;G.rvp=0;N.dwn=0;G.p.hp=0;G.p.inv=1e9;G.ban={t:3,s:'YOU ARE DOWN!'};sfx('hurt');shake(1);return}
  finish()};
 
 /* ---------- step / loop hooks ---------- */
@@ -1589,7 +1590,7 @@ const _d=draw;draw=function(){if(N.run&&G&&G.paused)G.paused=false;_d();if(!N.ru
   for(const w of rows){x.fillStyle=COL[w.slot]||'#fff';x.beginPath();x.arc(15,y-4,4,0,6.283);x.fill();x.fillText(w.nm+' \u00b7 Lv '+(w.lv|0),24,y);x.shadowBlur=0;x.fillStyle='#0008';x.fillRect(150,y-9,60,6);x.fillStyle=w.dn?'#ff5a5a':'#5dff7a';x.fillRect(150,y-9,60*Math.max(0,Math.min(1,w.f)),6);x.shadowBlur=4;y+=16}
   x.textAlign='center';
   if(G.down){x.font='bold 30px Bungee,Impact,sans-serif';x.fillStyle='#ff5a5a';x.fillText('YOU ARE DOWN',400,190);x.font='bold 15px Chakra Petch,sans-serif';x.fillStyle='#fff';
-   x.fillText(aliveMates().length?'A teammate can revive you by standing next to you':'Everyone is down\u2026',400,214);const pr=Math.min(1,(G.rvp||0)/3);if(pr>0){x.fillStyle='#0009';x.fillRect(300,226,200,10);x.fillStyle='#5dff7a';x.fillRect(300,226,200*pr,10)}}
+   x.fillText((aliveMates().length?'A teammate can revive you by standing next to you':'Everyone is down\u2026')+'  \u00b7  '+Math.max(0,Math.ceil(300-(N.dwn||0)))+'s left',400,214);const pr=Math.min(1,(G.rvp||0)/3);if(pr>0){x.fillStyle='#0009';x.fillRect(300,226,200,10);x.fillStyle='#5dff7a';x.fillRect(300,226,200*pr,10)}}
   else for(const r of others())if(r.dn&&Math.hypot(r.x-p.x,r.y-p.y)<95){x.font='bold 15px Chakra Petch,sans-serif';x.fillStyle='#5dff7a';x.fillText('Reviving '+r.nm+'\u2026 '+Math.round(Math.min(1,(+r.q.rv||0)/3)*100)+'%',400,214);break}
   if(N.guest&&N.hl>1.2){x.font='bold 15px Chakra Petch,sans-serif';x.fillStyle='#ffd21f';x.fillText('Waiting for the host\u2026',400,236)}}catch(e){console.error(e)}
  x.restore()};
@@ -1641,4 +1642,49 @@ if(scr==='menu')render();
 
 </script></body></html>
 
+
+<script>
+/* ===== phone patches: two-finger camera, co-op pause/background fixes ===== */
+(function(){
+ const _g=game;
+ game=function(a){
+  _g(a);
+  try{
+   const c=document.getElementById('cv');if(!c)return;
+   const h0={d:c.onpointerdown,m:c.onpointermove,u:c.onpointerup,c:c.onpointercancel};
+   const tp=new Map();let last=null;
+   const pair=()=>{const v=[...tp.values()];if(v.length<2)return null;const a=v[0],b=v[1];return{x:(a.x+b.x)/2,y:(a.y+b.y)/2,d:Math.hypot(a.x-b.x,a.y-b.y)||1}};
+   c.onpointerdown=e=>{
+    if(e.pointerType==='touch'){
+     tp.set(e.pointerId,{x:e.clientX,y:e.clientY});
+     if(tp.size>=2){ptr=null;last=pair();try{c.setPointerCapture(e.pointerId)}catch(_){}return}
+    }
+    h0.d&&h0.d(e)};
+   c.onpointermove=e=>{
+    const t=tp.get(e.pointerId);
+    if(t){t.x=e.clientX;t.y=e.clientY}
+    if(tp.size>=2){
+     const p=pair();
+     if(p&&last&&G&&!G.big){
+      CAM.yaw+=(p.x-last.x)*.008;
+      CAM.pitch=cl(CAM.pitch+(p.y-last.y)*.006,.3,1.35);
+      CAM.dist=cl(CAM.dist*(last.d/p.d),250,2500)}
+     last=p;ptr=null;return}
+    h0.m&&h0.m(e)};
+   const up=h=>e=>{
+    const n=tp.size;tp.delete(e.pointerId);
+    if(n>=2){ptr=null;last=null;return}
+    h&&h(e)};
+   c.onpointerup=up(h0.u);c.onpointercancel=up(h0.c);
+   const pb=document.getElementById('pauseb');if(pb&&NET.run)pb.style.display='none';
+  }catch(err){console.error(err)}
+ };
+ /* keep the world running (and syncing) while the tab is in the background */
+ try{
+  const w=new Worker(URL.createObjectURL(new Blob(['setInterval(function(){postMessage(1)},50)'],{type:'text/javascript'})));
+  w.onmessage=()=>{if(document.hidden&&scr==='game'&&G&&NET.run&&!NET.over&&!G.dead){try{G.dt=.05;step(.05)}catch(e){}}};
+ }catch(e){}
+ document.addEventListener('visibilitychange',()=>{if(NET.run&&G&&G.paused)G.paused=false});
+})();
+</script>
 </body></html>
