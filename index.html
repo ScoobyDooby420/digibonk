@@ -1,6 +1,6 @@
 <!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>DigiBonk</title>
 <script>
 /* ===== DigiBonk P2P: WebRTC room layer (PeerJS) =====
@@ -144,6 +144,21 @@ button:focus-visible{outline:2px solid var(--yel);outline-offset:2px}
 .modal.on{display:block}.modal .panel{max-width:560px;margin:20px auto}
 .item{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:8px 0;border-bottom:1px solid var(--line)}
 .toast{position:fixed;left:50%;top:calc(14px + env(safe-area-inset-top,0px));transform:translateX(-50%);background:var(--yel);color:#04060a;padding:10px 16px;border-radius:8px;font-weight:600;z-index:20;display:none}
+/* ===== full-screen layout on touch devices ===== */
+@media (pointer:coarse){
+ html:has(#gstage),body:has(#gstage){overflow:hidden;overscroll-behavior:none;height:100%}
+ body:has(#gstage) .wrap{padding:0;max-width:none;margin:0}
+ #gstage{position:fixed;inset:0;background:#000;z-index:3;display:flex;align-items:center;justify-content:center}
+ #gbox{max-width:none!important;margin:0!important;border:0!important;border-radius:0!important;width:min(100vw,160dvh);height:min(62.5vw,100dvh)}
+ #gbox #gl{height:100%}
+ body:has(#gstage) .bar{position:fixed;left:calc(6px + env(safe-area-inset-left,0px));bottom:calc(6px + env(safe-area-inset-bottom,0px));z-index:6;margin:0;flex-direction:column;align-items:flex-start;gap:4px}
+ body:has(#gstage) .bar .btn{padding:6px 10px;font-size:12px;opacity:.85}
+ body:has(#gstage) .ghelp{display:none}
+ body:has(#gstage) .acts{position:fixed;right:calc(4px + env(safe-area-inset-right,0px));top:50%;transform:translateY(-50%);z-index:6;display:flex;flex-direction:column;gap:4px;margin:0!important}
+ body:has(#gstage) .acts .btn{padding:5px 6px;font-size:10px;line-height:1.1;opacity:.8;min-width:84px;-webkit-user-select:none;user-select:none;touch-action:none}
+ #grot{display:none;position:absolute;left:0;right:0;top:8px;text-align:center;color:var(--yel);font-weight:700;font-size:14px;text-shadow:0 1px 4px #000;pointer-events:none;z-index:7}
+}
+@media (pointer:coarse) and (orientation:portrait){#grot{display:block}}
 </style></head><body>
 <div class="wrap" id="app"></div>
 <button class="btn" id="invBtn">Inventory</button>
@@ -520,7 +535,7 @@ if($('unl'))$('unl').onclick=()=>{S.dp-=d.cost;S.unlocked.push(d.id);save();toas
 let G=null,raf=0,keys={},ptr=null;
 addEventListener('keydown',e=>{keys[e.key.toLowerCase()]=1;if(scr==='game'&&G&&!e.repeat){const k=e.key.toLowerCase();if(k==='m')G.big=!G.big;else if(k==='escape')G.big=0}if(scr==='game'&&e.key===' '&&document.activeElement&&document.activeElement.blur)document.activeElement.blur();if(scr==='game'&&(e.key.startsWith('Arrow')||e.key===' '))e.preventDefault()});addEventListener('keyup',e=>delete keys[e.key.toLowerCase()]);
 function game(a){if(!TG||TGid!==(S.map||'ver')){a.innerHTML='<p class="sub">Loading map…</p>';loadTerrain().then(()=>{if(scr==='game')game(a)});return}
-a.innerHTML=`<div class="bar"><button class="btn" id="bk">Quit run</button><span class="dp" id="hud"></span></div><div style="position:relative;max-width:800px;margin:0 auto;border:2px solid var(--line);border-radius:10px;overflow:hidden"><canvas id="gl" width="800" height="500" style="width:100%;display:block;background:#070b14"></canvas><canvas id="cv" width="800" height="500" style="position:absolute;inset:0;width:100%;height:100%;touch-action:none"></canvas><button class="btn" id="eq" tabindex="-1" style="position:absolute;right:10px;bottom:10px;padding:8px 14px;opacity:.9">Equipment</button></div><p class="small" style="text-align:center">Move with WASD, arrow keys, by dragging, or just click the ground to walk there. Press Space to jump. Click the minimap (or press M) for the full map. Your Digimon attacks automatically.</p><div class="acts" style="justify-content:center;margin-top:4px"><button class="btn" data-k=" ">Jump (Space)</button><button class="btn" data-k="q">Rotate left (Q)</button><button class="btn" data-k="e">Rotate right (E)</button><button class="btn" data-k="r">Tilt up (R)</button><button class="btn" data-k="f">Tilt down (F)</button><button class="btn" data-k="z">Zoom in (Z)</button><button class="btn" data-k="x">Zoom out (X)</button></div><p class="small" style="text-align:center">Camera: right-drag or mouse wheel also work. Movement follows the camera.</p>`;
+a.innerHTML=`<div class="bar"><button class="btn" id="bk">Quit run</button><span class="dp" id="hud"></span></div><div id="gstage"><div id="gbox" style="position:relative;max-width:800px;margin:0 auto;border:2px solid var(--line);border-radius:10px;overflow:hidden"><canvas id="gl" width="800" height="500" style="width:100%;display:block;background:#070b14"></canvas><canvas id="cv" width="800" height="500" style="position:absolute;inset:0;width:100%;height:100%;touch-action:none"></canvas><button class="btn" id="eq" tabindex="-1" style="position:absolute;right:10px;bottom:10px;padding:8px 14px;opacity:.9">Equipment</button></div><div id="grot">Rotate your phone sideways</div></div><p class="small ghelp" style="text-align:center">Move with WASD, arrow keys, by dragging, or just click the ground to walk there. Press Space to jump. Click the minimap (or press M) for the full map. Your Digimon attacks automatically.</p><div class="acts" style="justify-content:center;margin-top:4px"><button class="btn" data-k=" ">Jump (Space)</button><button class="btn" data-k="q">Rotate left (Q)</button><button class="btn" data-k="e">Rotate right (E)</button><button class="btn" data-k="r">Tilt up (R)</button><button class="btn" data-k="f">Tilt down (F)</button><button class="btn" data-k="z">Zoom in (Z)</button><button class="btn" data-k="x">Zoom out (X)</button></div><p class="small ghelp" style="text-align:center">Camera: right-drag or mouse wheel also work. Movement follows the camera.</p>`;
 const d=D(S.starter),mx=stat(d,'hp');G={p:{x:-650,y:250,hp:Math.round(mx*(1+.08*UL('vit'))),max:mx,lv:1,xp:0,need:20,hpm:1+.08*UL('vit'),spm:1+.04*UL('swi'),dm:1+.06*UL('pow'),inv:0},t:0,kills:0,dpRun:0,en:[],sh:[],fx:[],orbs:[],sk:[1,0,0],form:S.starter,evo:0,cd:[0,0],ang:0,sp:0,dead:false,last:0};
 Object.assign(G.p,findStart());init3d($('gl'));if(SPR[d.id])for(const k in SPR[d.id])sprImg(SPR[d.id][k]);const c=$('cv');c.oncontextmenu=e=>e.preventDefault();let cd=null;
 c.onpointerdown=e=>{if(G.big){G.big=0;ptr=null;return}{const rc=c.getBoundingClientRect(),mx=(e.clientX-rc.left)*800/rc.width,my=(e.clientY-rc.top)*500/rc.height;if(e.button!==2&&Math.hypot(mx-730,my-70)<60){G.big=1;ptr=null;return}}if(e.button===2){cd={x:e.clientX,y:e.clientY}}else ptr={sx:e.clientX,sy:e.clientY,x:e.clientX,y:e.clientY,t:performance.now()};c.setPointerCapture(e.pointerId)};
