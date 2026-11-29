@@ -1354,6 +1354,631 @@ const _st=step;step=function(dt){_st(dt);if(!G||G.paused||G.dead||NET.guest)retu
 /* ===== v38: gear tier follows enemy stage; gold (r3) gear is boss-only ===== */
 function gearTier(e){const st=(D(e.id)||{}).st;return st==='Baby'||st==='In-Training'?0:st==='Rookie'?1:2}
 
+/* ===== v41: DIGI DUEL - Digimon card battle (Yu-Gi-Oh field, MTG Arena rules) ===== */
+(function(){
+'use strict';
+const BOARD_N=5,DECK_D=24,NODE_N=16,HAND_MAX=7,LIFE0=20,COPY_MAX=4;
+const COSTS=[1,2,3,5,6];
+const sleep=ms=>new Promise(r=>setTimeout(r,window.__fast?1:ms));
+const rint=n=>Math.floor(Math.random()*n);
+const shuf=a=>{for(let i=a.length-1;i>0;i--){const j=rint(i+1);[a[i],a[j]]=[a[j],a[i]]}return a};
+const stI=s=>Math.max(0,STG.indexOf(s));
+const STAGE_COL=['#d8cf9a','#e0a23c','#4a7fe0','#a04ae0','#d8b04a'];
+const KWI={Flying:['✈','Flying','Can only be blocked by Digimon with Flying.'],Haste:['⚡','Haste','Can attack the turn it enters.'],Deathtouch:['☠','Deathtouch','Any damage it deals to a Digimon destroys it.'],Lifelink:['♥','Lifelink','Damage it deals also heals you.'],Trample:['\u{1F43E}','Trample','Excess combat damage hits the player.'],Vigilance:['\u{1F441}','Vigilance','Attacking does not rest it.']};
+const KWO=['Flying','Haste','Deathtouch','Lifelink','Trample','Vigilance'];
+
+/* ---------- card model ---------- */
+let UID=1;
+function kwOf(d){const t=d.sk.map(x=>x[0]).join(' ')+' '+d.n,si=stI(d.st),k=[];
+ if(/wing|sky|air|wind|aero|arrow|feather|celestial|phoenix|storm|gust|sonic|angel|angemon|angewomon|garuda|pegasus|birdra|silphy|piyo|biyo|devi|hawk/i.test(t))k.push('Flying');
+ if(d.spd>=19)k.push('Haste');
+ if(/venom|death|crisis|annihil|reaper|poison|doom|nightmare|lethal|dark claw|darkness claw/i.test(t))k.push('Deathtouch');
+ if(/heal|aura|charm|holy|ten'i|moon|light|bless|recover|angel/i.test(t))k.push('Lifelink');
+ if((si>=3&&d.atk>=30)||/stampede|rampage|charge|crush|stomp|tornado|destroyer|giga/i.test(t))k.push('Trample');
+ if(d.def>=22)k.push('Vigilance');
+ const u=KWO.filter(x=>k.includes(x));return u.slice(0,si<=1?1:2)}
+function mkDigi(key,loan){const id=key.replace('*',''),d=D(id),f=key.endsWith('*'),lv=loan?1:((S.clv&&S.clv[key])||1),si=stI(d.st),b=Math.floor((lv-1)/2)+(f?1:0);
+ let cost=COSTS[si];if(si===2&&d.atk>=24)cost++;if(si===3&&d.atk>=30)cost++;if(si===4&&d.atk>=44)cost++;
+ const sk=d.sk.reduce((a,x)=>x[1]>a[1]?x:a,d.sk[0]);
+ return{uid:UID++,kind:'digi',key,id,d,f,lv,si,loan:!!loan,cost,pow:Math.max(1,Math.round(d.atk/6))+b,tou:Math.max(1,Math.round(d.hp/26))+b,kw:kwOf(d),
+  sk:{n:sk[0],dmg:Math.max(1,Math.min(6,Math.round(sk[1]*1.5)+Math.floor((lv-1)/2)))},deploy:si>=4?3:si>=3?2:0,dmg:0,tapped:false,sick:true,used:false,tp:0,tt:0}}
+function mkNode(){return{uid:UID++,kind:'node',cost:0,nm:'Data Node'}}
+const nameOf=c=>c.kind==='node'?'Data Node':c.d.n+(c.f?' ✦':'');
+const curP=c=>c.pow+c.tp,curT=c=>c.tou+c.tt;
+const hasKw=(c,k)=>c.kind==='digi'&&c.kw.includes(k);
+
+/* ---------- collection / decks ---------- */
+function owned(){const o={};for(const k in S.cards)if(S.cards[k]>0&&D(k.replace('*','')))o[k]=(o[k]||0)+S.cards[k];
+ for(const id in S.cs)(S.cs[id]||[]).forEach(k=>{if(k&&D(k.replace('*','')))o[k]=(o[k]||0)+1});return o}
+const keyPw=k=>{const d=D(k.replace('*','')),si=stI(d.st);return(1+si)*(k.endsWith('*')?1.5:1)*(1+.25*(((S.clv&&S.clv[k])||1)-1))};
+function autoDeck(){const o=owned(),keys=Object.keys(o).sort((a,b)=>keyPw(b)-keyPw(a)),deck={},cap=[24,24,24,5,3],cnt=[0,0,0,0,0];let n=0;
+ for(const k of keys){const si=stI(D(k.replace('*','')).st);let c=Math.min(o[k],COPY_MAX);while(c>0&&n<DECK_D&&cnt[si]<cap[si]){deck[k]=(deck[k]||0)+1;cnt[si]++;n++;c--}}
+ return deck}
+function ensureDecks(){if(!Array.isArray(S.duelDecks))S.duelDecks=[];
+ for(let i=0;i<3;i++){const d=S.duelDecks[i];if(!d||typeof d!=='object'||!d.cards||typeof d.cards!=='object')S.duelDecks[i]={name:'Deck '+(i+1),cards:(i===0&&S.duelDeck&&typeof S.duelDeck==='object')?S.duelDeck:{}};
+  else if(typeof d.name!=='string'||!d.name.trim())d.name='Deck '+(i+1)}
+ S.duelDecks.length=3;if(!(S.duelSlot>=0&&S.duelSlot<3))S.duelSlot=0}
+function pruneDeck(dk,o){const out={};let n=0;for(const k in dk){const c=Math.min(dk[k]|0,o[k]||0,COPY_MAX);if(c>0&&n<DECK_D){const t=Math.min(c,DECK_D-n);out[k]=t;n+=t}}return out}
+function validDeck(){ensureDecks();const o=owned();let dk=S.duelDecks[S.duelSlot].cards;if(!dk||!Object.keys(dk).length)dk=autoDeck();
+ return pruneDeck(dk,o)}
+const WEIGHT=[4,8,7,4,1];
+function loaners(n,w){const pool=[];DIGI.forEach(d=>{const si=stI(d.st);for(let i=0;i<(w||WEIGHT)[si];i++)pool.push(d.id)});const got=[],cnt={};let g=0;
+ while(got.length<n&&g++<4000){const id=pool[rint(pool.length)];if((cnt[id]||0)>=2)continue;cnt[id]=(cnt[id]||0)+1;got.push(id)}return got}
+function buildPlayerDeck(){const dk=validDeck(),cards=[];for(const k in dk)for(let i=0;i<dk[k];i++)cards.push(mkDigi(k));
+ const need=DECK_D-cards.length;if(need>0)loaners(need).forEach(id=>cards.push(mkDigi(id,true)));
+ for(let i=0;i<NODE_N;i++)cards.push(mkNode());return shuf(cards)}
+const CUPS=[
+ {id:'e',n:'Rookie Cup',w:[6,9,4,1,0],ai:0,dp:400,fc:.03,desc:'Small Digimon, careful opponent.'},
+ {id:'n',n:'Champion Cup',w:[3,7,8,3,.4],ai:1,dp:900,fc:.06,desc:'A balanced curve and smarter blocks.'},
+ {id:'h',n:'Ultimate Cup',w:[1,4,7,7,1.4],ai:2,dp:1800,fc:.1,desc:'Heavy hitters, tricks and sharp attacks.'},
+ {id:'x',n:'Mega Cup',w:[0,2,5,8,4],ai:2,dp:3500,fc:.16,desc:'Top-tier decks and no mercy.',hp:1}
+];
+const FOES=['Tai','Matt','Sora','Izzy','Mimi','Joe','T.K.','Kari','Davis','Ken','Yolei','Cody','Takato','Henry','Rika','Kouji','Marcus','Willis'];
+function buildAIDeck(cup){const cards=[];loaners(DECK_D,cup.w).forEach(id=>cards.push(mkDigi(id,true)));for(let i=0;i<NODE_N;i++)cards.push(mkNode());return shuf(cards)}
+
+/* ---------- game state ---------- */
+let G2=null,UI={},ov=null,styled=false;
+const opp=i=>1-i;
+function newSide(name,ai,deck){return{name,ai,life:LIFE0,lib:deck,hand:[],board:Array(BOARD_N).fill(null),nodes:[],grave:[],landPlayed:false,mull:0}}
+const nodesFree=P=>P.nodes.filter(n=>!n.tapped).length;
+function pay(P,n){let k=n;for(const x of P.nodes){if(k<=0)break;if(!x.tapped){x.tapped=true;k--}}}
+const crit=P=>P.board.filter(Boolean);
+function findC(uid){for(let s=0;s<2;s++){const P=G2.p[s];for(let z=0;z<BOARD_N;z++)if(P.board[z]&&P.board[z].uid===uid)return{c:P.board[z],s,z}}return null}
+function log(t,c){G2.log.push({t,c});if(G2.log.length>60)G2.log.shift()}
+function draw1(i){const P=G2.p[i];if(!P.lib.length){G2.over={win:opp(i),why:P.name+' ran out of cards.'};return null}const c=P.lib.pop();P.hand.push(c);return c}
+const canAttack=(c)=>c&&!c.tapped&&(!c.sick||hasKw(c,'Haste'));
+function canBlock(b,a){if(!b||b.tapped)return false;if(hasKw(a,'Flying')&&!hasKw(b,'Flying'))return false;return true}
+function castOpts(i,c){ // list of {type:'summon'|'evolve',z,target,cost}
+ const P=G2.p[i],o=[];if(c.kind!=='digi')return o;
+ const free=nodesFree(P);
+ const empty=P.board.findIndex(x=>!x);if(empty>=0&&c.cost<=free)o.push({type:'summon',z:empty,cost:c.cost});
+ if(c.si>=1){const ec=Math.max(1,c.cost-2);if(ec<=free)P.board.forEach((t,z)=>{if(t&&t.si===c.si-1)o.push({type:'evolve',z,target:t,cost:ec})})}
+ return o}
+const canLand=(i,c)=>c.kind==='node'&&!G2.p[i].landPlayed&&G2.p[i].nodes.length<14&&G2.act===i&&(G2.phase==='main1'||G2.phase==='main2');
+const canSpell=(i,c)=>c.kind==='digi'&&G2.act===i&&(G2.phase==='main1'||G2.phase==='main2')&&castOpts(i,c).length>0;
+function canSkill(i,c){const P=G2.p[i];return c&&!c.used&&c.d&&nodesFree(P)>=2&&G2.prio&&P.board.includes(c)}
+
+/* ---------- damage / death ---------- */
+async function dmgCreature(src,tgt,n,deathtouch){if(n<=0)return;tgt.dmg+=n;UI.num&&UI.num(tgt.uid,'-'+n,'#ff5a5a');UI.sfx&&UI.sfx('hit');
+ if(src&&hasKw(src,'Lifelink')){const sd=findC(src.uid);if(sd){G2.p[sd.s].life+=n;UI.life&&UI.life(sd.s,'+'+n,'#5dff7a')}}
+ if(deathtouch)tgt.dt=true}
+async function dmgFace(src,s,n){if(n<=0)return;G2.p[s].life-=n;UI.life&&UI.life(s,'-'+n,'#ff5a5a');UI.sfx&&UI.sfx('hurt');
+ if(src&&hasKw(src,'Lifelink')){const sd=findC(src.uid);if(sd){G2.p[sd.s].life+=n;UI.life&&UI.life(sd.s,'+'+n,'#5dff7a')}}}
+async function sweep(){ // state-based actions
+ for(let s=0;s<2;s++)for(let z=0;z<BOARD_N;z++){const c=G2.p[s].board[z];if(c&&(c.dt||c.dmg>=curT(c))){c.dying=true}}
+ const dead=[];for(let s=0;s<2;s++)G2.p[s].board.forEach(c=>{if(c&&c.dying)dead.push(c)});
+ if(dead.length){UI.sfx&&UI.sfx('kill');await UI.die(dead);for(let s=0;s<2;s++)for(let z=0;z<BOARD_N;z++){const c=G2.p[s].board[z];if(c&&c.dying){G2.p[s].board[z]=null;G2.p[s].grave.push(c);log(nameOf(c)+' was deleted.')}}}
+ for(let s=0;s<2;s++)if(G2.p[s].life<=0&&!G2.over)G2.over={win:opp(s),why:G2.p[s].name+' ran out of life.'};
+ if(G2.p[0].life<=0&&G2.p[1].life<=0)G2.over={win:-1,why:'Both players fell at once.'}
+  if(G2.over&&UI.resolve)UI.resolve('next');
+ await UI.draw()}
+
+/* ---------- actions (shared by player and AI) ---------- */
+async function playNode(i,c){const P=G2.p[i];P.hand.splice(P.hand.indexOf(c),1);P.nodes.push({uid:c.uid,tapped:false});P.landPlayed=true;log(P.name+' linked a Data Node.');UI.sfx&&UI.sfx('item');await UI.draw({node:c.uid})}
+async function deploy(i,c){if(!c.deploy)return;const tgts=[];for(const x of crit(G2.p[opp(i)]))tgts.push({k:'c',uid:x.uid});tgts.push({k:'f',s:opp(i)});
+ let t;if(G2.p[i].ai)t=aiPickDmgTarget(i,c.deploy);else{UI.pickMsg='DEPLOY: '+c.d.n+' deals '+c.deploy+' damage. Choose a target.';t=await UI.pick(tgts,true)}
+ if(!t)return;await zap(i,c,t,c.deploy,'DEPLOY')}
+async function zap(i,c,t,n,tag){const s=findC(c.uid);
+ if(t.k==='f'){await UI.zapFx(c.uid,'face'+t.s);await dmgFace(c,t.s,n);log((tag||'Skill')+': '+nameOf(c)+' hits '+G2.p[t.s].name+' for '+n+'.')}
+ else{const r=findC(t.uid);if(!r)return;await UI.zapFx(c.uid,t.uid);await dmgCreature(c,r.c,n,hasKw(c,'Deathtouch'));log((tag||'Skill')+': '+nameOf(c)+' hits '+nameOf(r.c)+' for '+n+'.')}
+ await sweep()}
+async function cast(i,c,op){const P=G2.p[i];pay(P,op.cost);P.hand.splice(P.hand.indexOf(c),1);
+ if(op.type==='evolve'){const old=P.board[op.z];c.tapped=old.tapped;c.sick=old.sick;c.used=old.used;P.board[op.z]=c;P.grave.push(old);log(P.name+' digivolved '+nameOf(old)+' into '+nameOf(c)+'!');UI.sfx&&UI.sfx('evolve');await UI.draw({evo:c.uid})}
+ else{P.board[op.z]=c;c.sick=true;log(P.name+' summoned '+nameOf(c)+'.');UI.sfx&&UI.sfx('item');await UI.draw({sum:c.uid})}
+ await sleep(250);if(c.deploy&&!G2.over)await deploy(i,c);await sweep()}
+async function useSkill(i,c,t){const P=G2.p[i];pay(P,2);c.used=true;await zap(i,c,t,c.sk.dmg,c.sk.n)}
+
+/* ---------- AI ---------- */
+const val=c=>curP(c)*1.1+curT(c)*.9+c.kw.length*1.5+(c.deploy?1:0)+c.si*.4;
+function aiPickDmgTarget(i,n){const E=G2.p[opp(i)],t=crit(E);
+ const kill=t.filter(x=>curT(x)-x.dmg<=n).sort((a,b)=>val(b)-val(a))[0];
+ if(E.life<=n)return{k:'f',s:opp(i)};
+ if(kill)return{k:'c',uid:kill.uid};
+ if(t.length&&G2.p[i].ai!==undefined&&G2.cup&&G2.cup.ai>=1){const top=t.sort((a,b)=>val(b)-val(a))[0];if(E.life>8)return{k:'c',uid:top.uid}}
+ return E.life<=8||!t.length?{k:'f',s:opp(i)}:{k:'c',uid:t.sort((a,b)=>curT(a)-a.dmg-(curT(b)-b.dmg))[0].uid}}
+async function aiMain(i){const P=G2.p[i];const lvl=G2.cup.ai;
+ const land=P.hand.find(c=>c.kind==='node');if(land&&!P.landPlayed){await sleep(450);await playNode(i,land)}
+ let guard=0;
+ while(guard++<8&&!G2.over){
+  const opts=[];P.hand.forEach(c=>castOpts(i,c).forEach(o=>opts.push({c,o})));
+  if(!opts.length)break;
+  const keep=lvl>=2&&P.board.some(x=>x&&!x.used)&&nodesFree(P)>=5?0:0; // keep it simple
+  opts.forEach(x=>{let s=val(x.c)+x.o.cost*.9;if(x.o.type==='evolve'){s+=2.5-(val(x.o.target)*.4);if(x.o.target.tapped&&!x.c.kw.includes('Haste'))s-=.5}if(P.board.every(b=>!b))s+=2;x.s=s});
+  opts.sort((a,b)=>b.s-a.s);const best=opts[0];
+  if(lvl===0&&Math.random()<.18)break;
+  await sleep(500);await cast(i,best.c,best.o)}
+ return}
+async function aiAttackers(i){const P=G2.p[i],E=G2.p[opp(i)],lvl=G2.cup.ai;const my=crit(P).filter(canAttack);if(!my.length)return[];
+ const blockers=crit(E).filter(b=>!b.tapped);
+ let total=0;my.forEach(a=>{total+=curP(a)});
+ const att=[];
+ for(const a of my){const bl=blockers.filter(b=>canBlock(b,a));
+  const dies=bl.some(b=>curP(b)>=curT(a)-a.dmg||hasKw(b,'Deathtouch')),kills=bl.some(b=>curP(a)>=curT(b)-b.dmg||hasKw(a,'Deathtouch'));
+  let ok=false;if(!bl.length)ok=true;
+  else if(!dies)ok=true;
+  else if(kills&&val(a)<=Math.max(...bl.map(val))+(lvl>=2?1:0))ok=true;
+  else if(lvl>=1&&E.life<=total&&total>=E.life)ok=true;
+  else if(lvl===0&&Math.random()<.3)ok=true;
+  if(ok)att.push(a)}
+ if(lvl>=2&&att.length===0&&E.life<=total)return my;
+ // keep a defender back at low life
+ if(lvl>=1&&P.life<=6&&att.length>=my.length&&my.length>1){const w=att.sort((a,b)=>val(a)-val(b))[0];att.splice(att.indexOf(w),1)}
+ return att}
+function aiBlocks(i,atk){ // i is the defender index
+ const P=G2.p[i],lvl=G2.cup.ai,map={};const my=crit(P).filter(b=>!b.tapped);const used=new Set();
+ let incoming=0;atk.forEach(a=>incoming+=curP(a));
+ const order=atk.slice().sort((a,b)=>curP(b)-curP(a));
+ let lifeLeft=P.life-incoming;
+ for(const a of order){
+  const bl=my.filter(b=>!used.has(b.uid)&&canBlock(b,a));if(!bl.length)continue;
+  const safe=bl.filter(b=>curT(b)-b.dmg>curP(a)&&!hasKw(a,'Deathtouch')),kill=bl.filter(b=>curP(b)>=curT(a)-a.dmg||hasKw(b,'Deathtouch'));
+  let pick=null;
+  const good=safe.filter(b=>kill.includes(b));
+  if(good.length)pick=good.sort((x,y)=>val(x)-val(y))[0];
+  else if(safe.length&&lvl>=1)pick=safe.sort((x,y)=>val(x)-val(y))[0];
+  else if(kill.length){const t=kill.sort((x,y)=>val(x)-val(y))[0];if(val(t)<=val(a)+(lvl>=1?.5:2))pick=t}
+  if(!pick&&(lifeLeft<=(lvl>=1?5:0))){pick=bl.sort((x,y)=>val(x)-val(y))[0]}
+  if(pick){map[a.uid]=pick.uid;used.add(pick.uid);lifeLeft+=curP(a)}}
+ return map}
+async function aiTricks(i,phaseTag){const P=G2.p[i];if(G2.cup.ai<1)return;
+ let g=0;while(g++<3&&nodesFree(P)>=2&&!G2.over){
+  const sk=crit(P).filter(c=>!c.used);if(!sk.length)break;
+  let done=false;const E=G2.p[opp(i)];
+  for(const c of sk.sort((a,b)=>b.sk.dmg-a.sk.dmg)){
+   const t=crit(E).filter(x=>curT(x)-x.dmg<=c.sk.dmg).sort((a,b)=>val(b)-val(a))[0];
+   if(E.life<=c.sk.dmg){await sleep(500);await useSkill(i,c,{k:'f',s:opp(i)});done=true;break}
+   if(t&&(phaseTag==='trick'||nodesFree(P)>=4||val(t)>=val(c))){await sleep(500);await useSkill(i,c,{k:'c',uid:t.uid});done=true;break}}
+  if(!done)break}}
+
+/* ---------- combat ---------- */
+async function resolveCombat(ai,atkIds,blocks){
+ const A=G2.p[ai],B=G2.p[opp(ai)];const list=atkIds.map(u=>findC(u)).filter(Boolean).map(x=>x.c);
+ if(!list.length)return;
+ for(const a of list){if(a.dying)continue;const ra=findC(a.uid);if(!ra)continue;const bid=blocks[a.uid],rb=bid&&findC(bid);
+  if(rb&&!rb.c.dying){const b=rb.c;
+   await UI.lunge(a.uid,b.uid);
+   const pa=curP(a),pb=curP(b);const lethal=Math.max(0,curT(b)-b.dmg);
+   await dmgCreature(a,b,Math.min(pa,hasKw(a,'Trample')?Math.max(lethal,hasKw(a,'Deathtouch')?1:0):pa),hasKw(a,'Deathtouch'));
+   await dmgCreature(b,a,pb,hasKw(b,'Deathtouch'));
+   if(hasKw(a,'Trample')){const ex=pa-(hasKw(a,'Deathtouch')?1:lethal);if(ex>0)await dmgFace(a,opp(ra.s),ex)}
+   log(nameOf(a)+' fights '+nameOf(b)+'.')}
+  else if(bid&&!rb){ /* blocker gone: attacker deals no damage unless trample */
+   if(hasKw(a,'Trample')){await UI.lunge(a.uid,'face'+opp(ra.s));await dmgFace(a,opp(ra.s),curP(a))}}
+  else{await UI.lunge(a.uid,'face'+opp(ra.s));await dmgFace(a,opp(ra.s),curP(a));log(nameOf(a)+' hits '+B.name+' for '+curP(a)+'.')}
+  await sweep();if(G2.over)return;await sleep(160)}
+}
+
+/* ---------- turn flow ---------- */
+function startTurnState(i){const P=G2.p[i];P.nodes.forEach(n=>n.tapped=false);P.board.forEach(c=>{if(c){c.tapped=false;c.sick=false;c.used=false}});P.landPlayed=false}
+function endTurnCleanup(){for(let s=0;s<2;s++)G2.p[s].board.forEach(c=>{if(c){c.dmg=0;c.tp=0;c.tt=0;c.dt=false}})}
+async function turn(i){const P=G2.p[i];G2.act=i;G2.turn++;G2.phase='draw';G2.prio=false;startTurnState(i);
+ await UI.banner(i===0?'YOUR TURN':'OPPONENT\'S TURN',i===0?'#5dff7a':'#ff7a7a');
+ if(!(G2.turn===1)){const c=draw1(i);UI.sfx&&UI.sfx('item');await UI.draw({drew:c&&c.uid});log(P.name+' drew a card.');await sleep(300)}
+ if(G2.over)return;
+ await phaseMain(i,'main1');if(G2.over)return;
+ // battle
+ const atkRes=await phaseBattle(i);if(G2.over)return;
+ await phaseMain(i,'main2');if(G2.over)return;
+ // end
+ G2.phase='end';G2.prio=false;
+ while(P.hand.length>HAND_MAX){if(P.ai){const w=P.hand.slice().sort((a,b)=>(a.kind==='node'?P.nodes.length>=6?-9:3:val(a)*-1)-(b.kind==='node'?P.nodes.length>=6?-9:3:val(b)*-1))[0];P.hand.splice(P.hand.indexOf(w),1);P.grave.push(w)}
+  else{const c=await UI.discard(P.hand.length-HAND_MAX);P.hand.splice(P.hand.indexOf(c),1);P.grave.push(c)}await UI.draw()}
+ endTurnCleanup();await UI.draw()}
+async function phaseMain(i,ph){const P=G2.p[i];G2.phase=ph;await UI.draw();
+ if(P.ai){G2.prio=false;await UI.draw();await sleep(350);await aiMain(i);if(ph==='main2')await aiTricks(i,'main');return}
+ G2.prio=true;await UI.draw();
+ for(;;){const r=await UI.input();if(G2.over)return;if(r==='next')break}
+ G2.prio=false}
+async function phaseBattle(i){const P=G2.p[i],E=G2.p[opp(i)];
+ const can=crit(P).filter(canAttack);
+ G2.phase='attack';G2.atk=[];G2.blk={};
+ if(P.ai){await UI.draw();await sleep(300);const a=can.length?await aiAttackers(i):[];G2.atk=a.map(x=>x.uid)}
+ else{if(!can.length){return}G2.prio=true;await UI.draw();
+  for(;;){const r=await UI.input();if(G2.over)return;if(r==='next'||r==='skip')break}
+  if(G2.over)return}
+ const atk=G2.atk.map(u=>findC(u)).filter(Boolean).map(x=>x.c);
+ if(!atk.length){G2.atk=[];G2.prio=false;return}
+ G2.prio=false;await UI.banner('BATTLE!','#ff8a3a',700);
+ atk.forEach(a=>{if(!hasKw(a,'Vigilance'))a.tapped=true});UI.sfx&&UI.sfx('pulse');await UI.draw();await sleep(300);
+ // blocks
+ let blocks={};
+ if(!E.ai){G2.phase='block';G2.blk={};G2.prio=true;await UI.draw();
+  for(;;){const r=await UI.input();if(G2.over)return;if(r==='next')break}
+  blocks=Object.assign({},G2.blk)}
+ else{blocks=aiBlocks(opp(i),atk)}
+ G2.blk=blocks;G2.phase='trick';await UI.draw();await sleep(450);
+ if(E.ai)G2.prio=false;
+ if(G2.over)return;
+ if(P.ai||E.ai){ // the AI acts first, then the human (if any) gets a window
+  await aiTricks(P.ai?i:opp(i),'trick');if(G2.over)return;
+  if(!(P.ai&&E.ai)){G2.prio=true;await UI.draw();
+   for(;;){const r=await UI.input();if(G2.over)return;if(r==='next')break}
+   G2.prio=false}}
+ G2.phase='damage';await UI.draw();
+ await resolveCombat(i,G2.atk.slice(),G2.blk);
+ G2.atk=[];G2.blk={};await UI.draw()}
+
+async function runDuel(){
+ // mulligans
+ for(let s=0;s<2;s++){const P=G2.p[s];P.lib.length;}
+ G2.first=rint(2);
+ await UI.banner('VS','#ffd21f',1100);
+ await UI.banner(G2.first===0?'You go first':G2.cup.n+' foe goes first','#8ac8ff',900);
+ for(let s=0;s<2;s++)openHand(s);
+ await UI.draw();
+ // player mulligan
+ for(;;){const keep=await UI.mulligan();if(keep)break;const P=G2.p[0];P.mull++;P.lib=shuf(P.lib.concat(P.hand));P.hand=[];openHand(0,true)}
+ const P0=G2.p[0];if(P0.mull>0){const n=Math.min(P0.mull,P0.hand.length);for(let k=0;k<n;k++){const c=await UI.discard(0,'Put a card on the bottom of your library ('+(n-k)+' left)');P0.hand.splice(P0.hand.indexOf(c),1);P0.lib.unshift(c);await UI.draw()}}
+ if(G2.p[1].mull&&0){}
+ let i=G2.first;
+ while(!G2.over){await turn(i);if(G2.over)break;i=opp(i)}
+ await finish()}
+function openHand(s,again){const P=G2.p[s];// smoothing: draw two hands, keep the one closer to 3 nodes
+ const take=()=>{const h=[];for(let k=0;k<7;k++)h.push(P.lib.pop());return h};
+ let a=take(),b=take();const sc=h=>Math.abs(h.filter(c=>c.kind==='node').length-3)+(h.filter(c=>c.kind==='node').length<2?2:0);
+ const keep=sc(a)<=sc(b)?a:b,toss=keep===a?b:a;P.lib=shuf(P.lib.concat(toss));P.hand=keep}
+
+async function finish(){const w=G2.over.win;let dp=0,card=null;
+ if(w===0){dp=G2.cup.dp;S.dp+=dp;
+  if(Math.random()<.5+G2.cup.ai*.1){const pool=DIGI.filter(d=>{const si=stI(d.st);return G2.cup.w[si]>0});const wt=pool.map(d=>({d,w:[5,4,3,2,1][stI(d.st)]})),T=wt.reduce((a,x)=>a+x.w,0);let r=Math.random()*T,pk=wt[0].d;for(const x of wt){r-=x.w;if(r<=0){pk=x.d;break}}
+   card=pk.id+(Math.random()<G2.cup.fc?'*':'');S.cards[card]=(S.cards[card]||0)+1;S.disc[pk.id]=1}
+  S.duelWins=(S.duelWins||0)+1}
+ else if(w===1){dp=Math.round(G2.cup.dp*.1);S.dp+=dp}
+ S.duelPlayed=(S.duelPlayed||0)+1;save();
+ if(G2.auto)return;
+ await UI.result(w,dp,card)}
+
+/* ---------- UI: styles ---------- */
+const CSS=`
+#dl{position:fixed;inset:0;z-index:14;background:radial-gradient(ellipse at 50% 40%,#10294f 0,#050a14 70%);color:#e6f0ff;display:flex;flex-direction:column;font-family:'Chakra Petch',system-ui,sans-serif;overflow:hidden;user-select:none;-webkit-user-select:none;--sw:0px;--cw:min(92px,calc((100vw - var(--sw) - 28px)/6.1),calc((100vh - 250px)/5.3))}
+@media(min-width:900px){#dl{--sw:250px}}
+#dl .top{display:flex;align-items:center;gap:10px;padding:6px 60px 6px 10px;border-bottom:1px solid #1f3350;background:#07101d}
+#dl .top b{font-family:Bungee,Impact,sans-serif;font-weight:400;color:#ffd21f;letter-spacing:.04em}
+#dl .mn{flex:1;display:flex;min-height:0}
+#dl .sd{width:250px;display:none;flex-direction:column;gap:8px;padding:8px;border-right:1px solid #1f3350;background:#07101dcc;overflow:auto}
+@media(min-width:900px){#dl .sd{display:flex}}
+#dl .fl{padding-bottom:10px!important;flex:1;display:flex;flex-direction:column;min-width:0;padding:4px 6px;gap:2px;align-items:center;justify-content:space-between}
+#dl .half{display:flex;flex-direction:column;align-items:center;gap:3px;width:100%}
+#dl .zones{display:grid;grid-template-columns:repeat(5,calc(var(--cw)*1.18));gap:calc(var(--cw)*.06);padding:calc(var(--cw)*.05);border-radius:12px;background:linear-gradient(#0d1b33aa,#0a1426aa);border:1px solid #23406a;position:relative}
+#dl .zone{height:calc(var(--cw)*1.5);display:grid;place-items:center;border:1px dashed #2a4a7a;border-radius:8px;position:relative;background:#0b172a66}
+#dl .zone.hl{border-color:#5dff7a;background:#12331f88;box-shadow:0 0 14px #5dff7a66 inset;cursor:pointer}
+#dl .info{display:flex;align-items:center;gap:10px;flex-wrap:wrap;justify-content:center;font-size:13px}
+#dl .lifebox{display:flex;align-items:center;gap:8px;padding:3px 12px;border:2px solid #2a4a7a;border-radius:20px;background:#0b172a;position:relative;font-weight:600}
+#dl .lifebox .lp{font-family:Bungee,Impact,sans-serif;font-size:22px;color:#fff;min-width:1.6em;text-align:center}
+#dl .lifebox.tg{border-color:#ff5a5a;box-shadow:0 0 14px #ff5a5a;cursor:pointer}
+#dl .pile{display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border:1px solid #23406a;border-radius:6px;background:#0b172a;font-size:12px;color:#8296b3}
+#dl .pile b{color:#e6f0ff}
+#dl .nodes{display:flex;gap:4px;align-items:center;min-height:20px;flex-wrap:wrap;justify-content:center}
+#dl .nd{width:18px;height:20px;clip-path:polygon(25% 0,75% 0,100% 50%,75% 100%,25% 100%,0 50%);background:#39d0ff;box-shadow:0 0 6px #39d0ff;transition:all .2s}
+#dl .nd.t{background:#1b3a52;filter:none;opacity:.8}
+#dl .mid{width:100%;display:flex;align-items:center;justify-content:center;gap:10px;flex-wrap:wrap;padding:4px 0;border-top:1px solid #1f3350;border-bottom:1px solid #1f3350;background:linear-gradient(90deg,#0000,#12305a55,#0000)}
+#dl .ph{display:flex;gap:4px}
+#dl .ph i{font-style:normal;font-size:10px;letter-spacing:.06em;padding:3px 7px;border-radius:4px;border:1px solid #23406a;color:#587290;background:#0b172a}
+#dl .ph i.on{background:#ffd21f;color:#04060a;border-color:#ffd21f;font-weight:700}
+#dl .hint{font-size:13px;color:#8ac8ff;min-width:150px;text-align:center;max-width:340px}
+#dl .go{font-family:Bungee,Impact,sans-serif;font-size:15px;padding:8px 18px;border-radius:8px;border:2px solid #5aa2ff;background:#1f6fd6;color:#fff;cursor:pointer}
+#dl .go:hover{background:#3b86f0}
+#dl .go.red{background:#b52a2a;border-color:#ff7a7a}
+#dl .go.sec{background:#0d1420;border-color:#2a4a7a;color:#cfe}
+#dl .go:disabled{opacity:.35;cursor:not-allowed}
+#dl .hand{display:flex;justify-content:center;align-items:flex-end;width:100%;min-height:calc(var(--cw)*1.5);padding-top:6px}
+#dl .hand .dc{margin-left:calc(var(--cw)*var(--ov,-.04)*-1);transition:transform .15s,margin .15s;cursor:pointer}
+#dl .hand .dc:first-child{margin-left:0}
+#dl .hand .dc:hover{transform:translateY(-14px) scale(1.06);z-index:5}
+#dl .hand .dc.sel{transform:translateY(-22px) scale(1.08);z-index:6;box-shadow:0 0 0 2px #ffd21f,0 0 18px #ffd21f}
+#dl .hand .dc.can{box-shadow:0 0 0 2px #5dff7a,0 0 12px #5dff7a88}
+#dl .hand .dc.back{cursor:default}
+#dl .ohand{display:flex;justify-content:center;height:calc(var(--cw)*.5);overflow:hidden;margin-bottom:-4px}
+#dl .ohand .dc{width:calc(var(--cw)*.55);height:calc(var(--cw)*.8);margin-left:calc(var(--cw)*-.2);font-size:0}
+#dl .ohand .dc:first-child{margin-left:0}
+.dc{width:var(--cw);height:calc(var(--cw)*1.45);font-size:max(7.5px,calc(var(--cw)/8.6));border-radius:calc(var(--cw)*.06);position:relative;flex:none;background:linear-gradient(160deg,var(--fc),#101620 130%);border:calc(var(--cw)*.04) solid #0a0e16;box-shadow:0 2px 8px #000a,inset 0 0 0 1px #ffffff40;color:#10131a;overflow:hidden;transition:transform .25s,filter .25s}
+.dc.s4{border-color:#e8c25a;box-shadow:0 2px 8px #000a,inset 0 0 0 1px #fff6}
+.dc .h{position:absolute;left:4%;right:4%;top:3%;display:flex;justify-content:space-between;align-items:center;gap:2px;background:#ffffffd0;border-radius:3px;padding:0 .3em;height:1.9em}
+.dc .h b{font-size:.92em;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:1.9em}
+.dc .h i{font-style:normal;font-weight:800;background:#1f6fd6;color:#fff;border-radius:50%;min-width:1.5em;height:1.5em;display:grid;place-items:center;font-size:.9em;box-shadow:0 0 0 1px #fff8}
+.dc .a{position:absolute;left:6%;right:6%;top:18%;bottom:23%;background:radial-gradient(circle at 50% 70%,var(--dc),#0a0f18 90%);border:1px solid #000a;display:grid;place-items:center;overflow:hidden}
+.dc .a img{max-width:92%;max-height:92%;image-rendering:pixelated;object-fit:contain;pointer-events:none}
+.dc .k{position:absolute;left:6%;right:6%;bottom:17%;display:flex;gap:1px;font-size:.9em;line-height:1;justify-content:center;height:1.1em;text-shadow:0 0 3px #000}
+.dc .st{position:absolute;left:4%;right:4%;bottom:3%;display:flex;justify-content:space-between;height:2.1em;align-items:center}
+.dc .st span{font-family:Bungee,Impact,sans-serif;font-size:1.25em;line-height:1.7em;padding:0 .45em;border-radius:4px;background:#10131ae0;border:1px solid #fff8}
+.dc .st .p{color:#ff8a6a}.dc .st .t{color:#7affb0}.dc .st .t.hurt{color:#ff5a5a}
+.dc .st .sg{font-size:.8em;background:none;border:none;color:#ffe;padding:0}
+.dc.foil:after{content:'';position:absolute;inset:0;background:linear-gradient(115deg,#0000 30%,#ffffff55 45%,#8ff8ff44 55%,#0000 70%);background-size:250% 100%;animation:foil 3s linear infinite;pointer-events:none;mix-blend-mode:screen}
+@keyframes foil{from{background-position:150% 0}to{background-position:-100% 0}}
+.dc.back{background:repeating-linear-gradient(45deg,#1a3a7a 0 6px,#0f2350 6px 12px);border-color:#e8c25a}
+.dc.back>*{display:none}
+.dc.node{--fc:#0c2a3e}
+.dc.node .a{background:radial-gradient(circle,#39d0ff55,#04101c 80%);font-size:2.6em;color:#39d0ff;text-shadow:0 0 12px #39d0ff}
+.dc.sick .a:after{content:'zZ';position:absolute;right:3px;top:2px;font-size:1.1em;font-weight:700;color:#cfe;text-shadow:0 0 4px #000}
+.dc.rest{filter:brightness(.72) saturate(.8)}
+#dl .zone .dc.rest{transform:rotate(12deg) scale(.92) translateY(3%)}
+.dc.atk{box-shadow:0 0 0 2px #ff5a5a,0 0 18px #ff5a5a}
+.dc.pickable{box-shadow:0 0 0 2px #ffd21f,0 0 12px #ffd21f88;cursor:pointer}
+.dc.mine{cursor:pointer}
+.dc.tgt{box-shadow:0 0 0 3px #ff5a5a,0 0 20px #ff5a5a;cursor:crosshair;animation:tg .7s infinite alternate}
+@keyframes tg{to{transform:scale(1.06)}}
+.dc.blk{box-shadow:0 0 0 2px #5aa2ff,0 0 14px #5aa2ff}
+.dc .sb{position:absolute;right:3%;top:20%;z-index:3;background:#ffd21f;color:#04060a;border:none;border-radius:50%;width:2.4em;height:2.4em;font-weight:900;font-size:1em;cursor:pointer;box-shadow:0 0 8px #ffd21f;line-height:1}
+.dc .sb:disabled{opacity:.3}
+.dc .badge{position:absolute;left:50%;top:40%;transform:translate(-50%,-50%);font-family:Bungee,Impact,sans-serif;font-size:1.3em;color:#ff5a5a;text-shadow:0 0 6px #000,0 0 2px #000;pointer-events:none;z-index:3}
+.dc .badge.b{color:#8ac8ff}
+.fx-sum{animation:sum .55s ease-out}
+@keyframes sum{0%{transform:scale(2.2) translateY(-30px);opacity:0;filter:brightness(3)}60%{transform:scale(.94);opacity:1;filter:brightness(1.6)}100%{transform:scale(1);filter:none}}
+.fx-evo{animation:evo .9s ease-out}
+@keyframes evo{0%{filter:brightness(6) saturate(0);transform:scale(.6)}40%{filter:brightness(4);transform:scale(1.3) rotate(4deg)}100%{filter:none;transform:scale(1)}}
+.fx-drew{animation:drew .4s ease-out}
+@keyframes drew{from{transform:translateY(-120px) scale(.5);opacity:0}}
+#dl .fxl{position:absolute;inset:0;pointer-events:none;z-index:30;overflow:hidden}
+.num{position:absolute;font-family:Bungee,Impact,sans-serif;font-size:28px;text-shadow:0 0 6px #000,0 2px 0 #000;animation:num 1.1s ease-out forwards;transform:translate(-50%,-50%);white-space:nowrap}
+@keyframes num{0%{opacity:0;transform:translate(-50%,-20%) scale(.5)}15%{opacity:1;transform:translate(-50%,-60%) scale(1.3)}100%{opacity:0;transform:translate(-50%,-190%) scale(1)}}
+.ban{position:absolute;left:0;right:0;top:42%;text-align:center;font-family:Bungee,Impact,sans-serif;font-size:clamp(34px,9vw,84px);color:var(--bc,#ffd21f);-webkit-text-stroke:3px #04060a;paint-order:stroke fill;text-shadow:0 0 40px var(--bc,#ffd21f);background:linear-gradient(90deg,#0000,#000a 20%,#000a 80%,#0000);padding:10px 0;animation:ban var(--bd,1s) ease-in-out forwards;pointer-events:none}
+@keyframes ban{0%{opacity:0;transform:scaleY(.2) scaleX(1.4)}18%{opacity:1;transform:none}80%{opacity:1}100%{opacity:0;transform:translateX(30px)}}
+.ray{position:absolute;height:5px;background:linear-gradient(90deg,#fff,#ffd21f,#ff5a2a);box-shadow:0 0 14px #ffb020;transform-origin:0 50%;border-radius:3px;animation:ray .45s ease-out forwards}
+@keyframes ray{0%{opacity:0;clip-path:inset(0 100% 0 0)}30%{opacity:1;clip-path:inset(0 0 0 0)}100%{opacity:0}}
+.shake{animation:shake .35s}
+@keyframes shake{20%{transform:translateX(-6px)}40%{transform:translateX(6px)}60%{transform:translateX(-4px)}80%{transform:translateX(3px)}}
+#dl .sd .big,.dlm .big{position:relative;width:200px;height:290px;margin:0 auto;--cw:200px}
+.dlm .sd2 p{margin:0;font-size:13px;line-height:1.35;color:#b8c8e0}.dlm .sd2 h4{margin:0;font-size:15px;color:#ffd21f}
+#dl .sd .big .dc{--cw:200px}
+#dl .sd p{margin:0;font-size:12.5px;line-height:1.35;color:#b8c8e0}
+#dl .sd h4{margin:0;font-size:14px;color:#ffd21f}
+#dl .sd .logx{font-size:11px;color:#8296b3;overflow:auto;flex:1;min-height:60px;border-top:1px solid #1f3350;padding-top:6px}
+#dl .sd .logx div{margin:2px 0}
+.dlm{position:absolute;inset:0;z-index:40;background:#000c;display:grid;place-items:center;padding:12px;overflow:auto}
+.dlm .pn{background:#0d1420;border:2px solid #2a4a7a;border-radius:12px;padding:14px;max-width:96vw;max-height:94vh;overflow:auto;min-width:min(92vw,360px)}
+.dlm h2{font-family:Bungee,Impact,sans-serif;font-weight:400;margin:0 0 8px;color:#ffd21f;font-size:22px}
+.dlm .row{display:flex;gap:8px;flex-wrap:wrap;justify-content:center;margin-top:10px}
+.dlm .cups{display:grid;gap:8px;margin:8px 0}
+.dlm .cup{text-align:left;padding:10px 12px;border:2px solid #23406a;border-radius:10px;background:#0b172a;color:#e6f0ff;cursor:pointer;font:inherit}
+.dlm .cup:hover{border-color:#ffd21f}
+.dlm .cup b{color:#ffd21f}.dlm .cup small{display:block;color:#8296b3}
+.dlm .dgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(112px,1fr));gap:8px}
+.dlm .dgrid>div{--cw:84px;display:flex;flex-direction:column;align-items:center;gap:3px;font-size:12px}
+.dlm .dgrid .dc{--cw:84px}
+.dlm .dgrid .ct{display:flex;gap:6px;align-items:center}
+.dlm .dgrid .ct button{width:26px;height:26px;border-radius:6px;border:1px solid #2a4a7a;background:#142238;color:#fff;font-weight:700;cursor:pointer}
+.dlm .hand2{display:flex;justify-content:center;flex-wrap:wrap;gap:6px;--cw:72px}
+.dlm .hand2 .dc{--cw:72px;cursor:pointer}
+.dlm .hand2 .dc.sel{box-shadow:0 0 0 3px #ffd21f}
+.sm{font-size:12px;color:#8296b3}
+`;
+
+/* ---------- UI: rendering ---------- */
+const E=(h)=>{const t=document.createElement('template');t.innerHTML=h.trim();return t.content.firstChild};
+function cardH(c,o){o=o||{};if(c.kind==='node')return `<div class="dc node s0 ${o.cls||''}" data-uid="${c.uid}" style="--fc:#0c2a3e"><div class="h"><b>Data Node</b><i>+1</i></div><div class="a">⬢</div><div class="k"></div><div class="st"><span class="sg">Play 1 per turn</span></div></div>`;
+ const d=c.d,im=IMG[d.id]&&IMG[d.id].idle;const hurt=c.dmg>0;
+ return `<div class="dc s${c.si} ${c.f?'foil':''} ${o.cls||''}" data-uid="${c.uid}" style="--fc:${STAGE_COL[c.si]};--dc:${d.c}"><div class="h"><b>${d.n}</b><i>${c.cost}</i></div><div class="a">${im?`<img src="${im}" alt="${d.n}">`:`<span style="font-size:3em;color:#fff">${d.n[0]}</span>`}</div><div class="k">${c.kw.map(k=>KWI[k][0]).join('')}</div><div class="st"><span class="p">${curP(c)}</span><span class="t ${hurt?'hurt':''}">${curT(c)-c.dmg}</span></div>${o.extra||''}</div>`}
+const backH=()=>`<div class="dc back s0"></div>`;
+function detailH(c){if(!c)return '<p class="sm">Hover or long-press a card to read it.</p>';
+ if(c.kind==='node')return `<div class="big">${cardH(c)}</div><h4>Data Node</h4><p>Play one per turn. Each Node gives 1 Data to cast Digimon and use Skills. Your deck has ${NODE_N} of them.</p>`;
+ const d=c.d;return `<div class="big">${cardH(c)}</div><h4>${nameOf(c)} <span class="sm">${d.st} · Lv ${c.lv}</span></h4>
+ <p><b style="color:#ff8a6a">ATK ${curP(c)}</b> · <b style="color:#7affb0">HP ${curT(c)-c.dmg}/${curT(c)}</b> · Cost ${c.cost}</p>
+ ${c.kw.map(k=>`<p><b>${KWI[k][0]} ${k}.</b> ${KWI[k][2]}</p>`).join('')}
+ ${c.deploy?`<p><b>★ Deploy.</b> When it enters, deals ${c.deploy} damage to a target.</p>`:''}
+ <p><b>⚡ ${c.sk.n} (2 Data).</b> Once per turn, any time you have priority: ${c.sk.dmg} damage to a target.</p>
+ ${c.si>=1?`<p><b>↑ Digivolve.</b> Cast it onto your ${STG[c.si-1]} Digimon for ${Math.max(1,c.cost-2)} instead of ${c.cost}. It keeps that Digimon's rested state.</p>`:''}`}
+
+function phaseIdx(){return{draw:0,main1:1,attack:2,block:2,trick:2,damage:2,main2:3,end:4}[G2.phase]||0}
+const PHN=['DRAW','MAIN 1','BATTLE','MAIN 2','END'];
+
+function render(fx){fx=fx||{};const me=G2.p[0],ai=G2.p[1];const S0=UI.sel;
+ const selC=S0&&me.hand.find(c=>c.uid===S0);
+ const my=G2.act===0;
+ const tg=UI.tg;
+ const zoneH=(P,s)=>{let h='';for(let z=0;z<BOARD_N;z++){const c=P.board[z];let cls='';let extra='';let hl='';
+  if(s===0&&selC&&G2.prio&&!tg){const ops=castOpts(0,selC);if(!c&&ops.some(o=>o.type==='summon'&&true))hl='hl'}
+  if(c){const tgd=tg&&tg.list.some(t=>t.k==='c'&&t.uid===c.uid);
+   if(c.tapped)cls+=' rest';if(c.sick&&!hasKw(c,'Haste')&&c.si>=0&&s===G2.act)cls+=' sick';if(G2.atk&&G2.atk.includes(c.uid))cls+=' atk';
+   if(fx.sum===c.uid)cls+=' fx-sum';if(fx.evo===c.uid)cls+=' fx-evo';
+   if(tgd)cls+=' tgt';
+   if(s===0&&selC&&!tg){const ev=castOpts(0,selC).find(o=>o.type==='evolve'&&o.target===c);if(ev){cls+=' pickable';hl='hl'}}
+   if(s===0&&!tg){if(G2.phase==='attack'&&my&&G2.prio&&canAttack(c))cls+=' pickable';if(G2.phase==='block'&&G2.prio&&!my&&!c.tapped)cls+=' pickable'}
+   if(s===0&&G2.phase==='block'&&UI.blkSel===c.uid)cls+=' blk';
+   if(G2.blk&&Object.values(G2.blk).includes(c.uid))cls+=' blk';
+   if(s===0)cls+=' mine';
+   if(s===0&&G2.prio&&canSkill(0,c)&&!tg)extra+=`<button class="sb" data-sk="${c.uid}" title="${c.sk.n}: ${c.sk.dmg} damage (2 Data)">⚡</button>`;
+   if(G2.blk){for(const a in G2.blk)if(G2.blk[a]===c.uid)extra+='<span class="badge b">BLOCK</span>'}
+   if(G2.atk&&G2.atk.includes(c.uid))extra+='<span class="badge">ATK</span>';
+   h+=`<div class="zone ${hl}" data-z="${s}:${z}">${cardH(c,{cls,extra})}</div>`}
+  else h+=`<div class="zone ${hl}" data-z="${s}:${z}"></div>`}return h};
+ const nodesH=P=>P.nodes.map(n=>`<div class="nd ${n.tapped?'t':''}"></div>`).join('')+(P.nodes.length?'':'<span class="sm">no Data Nodes yet</span>');
+ const infoH=(P,s)=>`<div class="info"><div class="lifebox ${tg&&tg.list.some(t=>t.k==='f'&&t.s===s)?'tg':''}" data-face="${s}"><span>${P.name}</span><span class="lp" data-lp="${s}">${P.life}</span></div><div class="nodes">${nodesH(P)}<span class="sm">${nodesFree(P)}/${P.nodes.length}</span></div><span class="pile">Deck <b>${P.lib.length}</b></span><span class="pile" data-arc="${s}" style="cursor:pointer">Archive <b>${P.grave.length}</b></span>${s===1?`<span class="pile">Hand <b>${P.hand.length}</b></span>`:''}</div>`;
+ const ph=PHN.map((n,i)=>`<i class="${i===phaseIdx()?'on':''}">${n}</i>`).join('');
+ let hint='',btns='';
+ const h=UI.hintTxt;
+ if(tg)hint=tg.prompt+' '+'';
+ else if(!G2.prio)hint=my?'':(G2.act===1?'Opponent is thinking…':'');
+ else if(G2.phase==='main1'||G2.phase==='main2'){hint=selC?(selC.kind==='node'?'':'Pick a green zone to summon'+(castOpts(0,selC).some(o=>o.type==='evolve')?' or a glowing Digimon to digivolve':'')):'Play a Node, summon Digimon, or use ⚡ Skills.';
+  btns=`<button class="go" id="gNext">${G2.phase==='main1'?(crit(me).some(canAttack)?'To Battle →':'Skip to Main 2'):'End Turn'}</button>`}
+ else if(G2.phase==='attack'){hint=G2.atk.length?'Attacking with '+G2.atk.length+'. Confirm or adjust.':'Tap your Digimon to attack with them.';btns=`<button class="go red" id="gNext">${G2.atk.length?'Attack! ('+G2.atk.length+')':'Skip Battle'}</button>`}
+ else if(G2.phase==='block'){hint='Tap your Digimon, then the attacker it blocks.';btns=`<button class="go" id="gNext">Confirm Blocks</button>`}
+ else if(G2.phase==='trick'){hint='Blocks are set. Use ⚡ Skills now or resolve.';btns=`<button class="go red" id="gNext">Resolve Combat</button>`}
+ if(G2.over)btns='';
+ const hn=me.hand.length,ovp=hn>5?(hn>7?.34:.26):-.04;
+ const handH=me.hand.map(c=>{let cls='';if(c.uid===S0)cls+=' sel';if(G2.prio&&!tg&&(canLand(0,c)||canSpell(0,c)))cls+=' can';if(fx.drew===c.uid)cls+=' fx-drew';return cardH(c,{cls})}).join('');
+ const ohand=ai.hand.map(()=>backH()).join('');
+ ov.querySelector('.fl').innerHTML=`<div class="half"><div class="ohand">${ohand}</div>${infoH(ai,1)}<div class="zones">${zoneH(ai,1)}</div></div>
+<div class="mid"><div class="ph">${ph}</div><div class="hint">${hint}</div><div class="row2" style="display:flex;gap:6px">${btns}${tg?'<button class="go sec" id="gCancel">Cancel</button>':''}</div></div>
+<div class="half"><div class="zones">${zoneH(me,0)}</div>${infoH(me,0)}</div>
+<div class="hand" style="--ov:${ovp}">${handH}</div>`;
+
+ const hd=ov.querySelector('.hand'),hc=hd.querySelectorAll('.dc');if(hc.length>1){const cwp=hc[0].offsetWidth,W=hd.clientWidth-6,need=hc.length*cwp+(hc.length-1)*4;hd.style.setProperty('--ov',need>W?((need-W)/((hc.length-1)*cwp)-.04).toFixed(3):-.04)}
+ wire();updSide()}
+
+function updSide(c){const sd=ov.querySelector('.sd');if(!sd)return;if(c===undefined)c=UI.hov;
+ let card=null;if(c){const r=findC(c);card=r?r.c:[...G2.p[0].hand,...G2.p[1].hand,...G2.p[0].grave,...G2.p[1].grave].find(x=>x.uid===c)||null}
+ sd.querySelector('.det').innerHTML=detailH(card);
+ sd.querySelector('.logx').innerHTML=G2.log.slice(-14).reverse().map(l=>`<div style="color:${l.c||''}">${l.t}</div>`).join('')}
+
+function wire(){
+ const q=s=>ov.querySelectorAll(s);
+ const nx=ov.querySelector('#gNext');if(nx)nx.onclick=()=>{if(UI.busy)return;UI.sel=null;UI.resolve&&UI.resolve('next')};
+ const cn=ov.querySelector('#gCancel');if(cn)cn.onclick=()=>{if(UI.tg)UI.tg.res(null)};
+ // hover/inspect
+ ov.querySelectorAll('.dc[data-uid]').forEach(el=>{el.onmouseenter=()=>{UI.hov=+el.dataset.uid;updSide(UI.hov)};
+  el.oncontextmenu=e=>{e.preventDefault();showSheet(+el.dataset.uid)};
+  let t;el.addEventListener('pointerdown',()=>{t=setTimeout(()=>{UI.lp=1;showSheet(+el.dataset.uid)},520)});['pointerup','pointerleave','pointercancel'].forEach(ev=>el.addEventListener(ev,()=>clearTimeout(t)))});
+ // skill buttons
+ q('.sb').forEach(b=>b.onclick=async e=>{e.stopPropagation();if(UI.busy||UI.tg)return;const c=findC(+b.dataset.sk);if(!c)return;await playerSkill(c.c)});
+ // hand clicks
+ q('.hand .dc').forEach(el=>el.onclick=async()=>{if(UI.lp){UI.lp=0;return}if(UI.busy)return;const u=+el.dataset.uid,c=G2.p[0].hand.find(x=>x.uid===u);if(!c)return;
+  if(UI.discardMode){UI.discardMode.res(c);return}
+  if(UI.tg||!G2.prio||G2.act!==0)return;
+  if(c.kind==='node'){if(canLand(0,c)){UI.busy=1;UI.sel=null;await playNode(0,c);UI.busy=0;await UI.draw()}else toast('You can only play one Node per turn, in a Main phase.');return}
+  if(!canSpell(0,c)){toast(c.cost>nodesFree(G2.p[0])?'Not enough Data ('+c.cost+' needed).':'No free zone to summon into.');return}
+  UI.sel=UI.sel===u?null:u;
+  if(UI.sel){const ops=castOpts(0,c);if(ops.length===1&&ops[0].type==='summon'&&G2.p[0].board.filter(Boolean).length===0&&false){}}
+  UI.draw()});
+ // zone clicks (summon / evolve)
+ q('.zone').forEach(el=>el.onclick=async()=>{if(UI.busy||UI.tg)return;const [s,z]=el.dataset.z.split(':').map(Number);if(s!==0)return;
+  const c=G2.p[0].board[z];
+  if(UI.sel&&G2.prio){const sc=G2.p[0].hand.find(x=>x.uid===UI.sel);if(sc){const ops=castOpts(0,sc);let op=null;
+    if(!c)op=ops.find(o=>o.type==='summon');else op=ops.find(o=>o.type==='evolve'&&o.target===c);
+    if(op){if(op.type==='summon'&&ops.find(o=>o.type==='summon').z!==z)op=Object.assign({},op,{z});UI.busy=1;UI.sel=null;await cast(0,sc,op);UI.busy=0;await UI.draw();return}}}
+  if(!c)return;
+  if(G2.phase==='attack'&&G2.act===0&&G2.prio){if(!canAttack(c)){toast(c.tapped?'That Digimon is resting.':'Summoning sickness: it can attack next turn.');return}const i=G2.atk.indexOf(c.uid);if(i>=0)G2.atk.splice(i,1);else G2.atk.push(c.uid);UI.draw();return}
+  if(G2.phase==='block'&&G2.prio&&G2.act===1){if(c.tapped)return;UI.blkSel=UI.blkSel===c.uid?null:c.uid;
+   for(const a in G2.blk)if(G2.blk[a]===c.uid)delete G2.blk[a];UI.draw();return}
+ });
+ // target clicks
+ q('.dc.tgt').forEach(el=>{const z=el.closest('.zone');el.onclick=e=>{e.stopPropagation();if(UI.tg)UI.tg.res({k:'c',uid:+el.dataset.uid})}});
+ q('.lifebox.tg').forEach(el=>el.onclick=()=>{if(UI.tg)UI.tg.res({k:'f',s:+el.dataset.face})});
+ // attacker clicks during block
+ q('.zones').forEach(zs=>{});
+ if(G2.phase==='block'&&G2.prio){q('.dc.atk').forEach(el=>{el.onclick=e=>{e.stopPropagation();if(!UI.blkSel)return;const a=G2.p[1].board.find(c=>c&&c.uid===+el.dataset.uid),b=G2.p[0].board.find(c=>c&&c.uid===UI.blkSel);if(!a||!b)return;
+   if(!canBlock(b,a)){toast('Only Digimon with Flying can block a Flyer.');return}
+   for(const k in G2.blk)if(G2.blk[k]===b.uid)delete G2.blk[k];G2.blk[a.uid]=b.uid;UI.blkSel=null;UI.draw()}})}
+ q('[data-arc]').forEach(el=>el.onclick=()=>{const P=G2.p[+el.dataset.arc];modal(`<h2>${P.name}'s Archive</h2><div class="hand2">${P.grave.length?P.grave.map(c=>cardH(c)).join(''):'<p class="sm">Empty.</p>'}</div><div class="row"><button class="go" data-x>Close</button></div>`)})}
+function toast(t){window.toast&&window.toast(t)}
+function modal(h){const m=E(`<div class="dlm"><div class="pn">${h}</div></div>`);ov.appendChild(m);m.querySelectorAll('[data-x]').forEach(b=>b.onclick=()=>m.remove());return m}
+function showSheet(uid){let c=findC(uid);c=c?c.c:[...G2.p[0].hand,...G2.p[1].hand,...G2.p[0].grave,...G2.p[1].grave].find(x=>x.uid===uid);if(!c)return;
+ modal(`<div class="sd2" style="width:min(280px,80vw);display:flex;flex-direction:column;gap:8px">${detailH(c)}</div><div class="row"><button class="go" data-x>Close</button></div>`)}
+
+/* ---------- UI: hooks the engine calls ---------- */
+const elOf=uid=>ov.querySelector(`[data-uid="${uid}"]`);
+const rectOf=id=>{let el=null;if(typeof id==='string'&&id.startsWith('face'))el=ov.querySelector(`[data-face="${id.slice(4)}"]`);else el=elOf(id);if(!el)return null;const r=el.getBoundingClientRect(),o=ov.getBoundingClientRect();return{x:r.left-o.left+r.width/2,y:r.top-o.top+r.height/2,w:r.width,h:r.height,el}};
+function fxLayer(){return ov.querySelector('.fxl')}
+UI.draw=async(fx)=>{if(!ov)return;render(fx);if(fx)await sleep(fx.evo?850:fx.sum?520:fx.drew?350:200)};
+UI.sfx=n=>{try{window.sfx&&sfx(n)}catch(e){}};
+UI.num=(uid,t,c)=>{const r=rectOf(uid);if(!r)return;const n=E(`<div class="num" style="left:${r.x}px;top:${r.y}px;color:${c}">${t}</div>`);fxLayer().appendChild(n);setTimeout(()=>n.remove(),1150);r.el.classList.remove('shake');void r.el.offsetWidth;r.el.classList.add('shake');const f=findC(uid),te=r.el.querySelector('.st .t');if(f&&te){te.textContent=curT(f.c)-f.c.dmg;te.classList.toggle('hurt',f.c.dmg>0)}};
+UI.life=(s,t,c)=>{const r=rectOf('face'+s);if(!r)return;const n=E(`<div class="num" style="left:${r.x}px;top:${r.y}px;color:${c}">${t}</div>`);fxLayer().appendChild(n);setTimeout(()=>n.remove(),1150);const lp=ov.querySelector(`[data-lp="${s}"]`);const to=G2.p[s].life;if(lp){const from=parseInt(lp.textContent)||0,t0=performance.now();const st=now=>{const k=Math.min(1,(now-t0)/600);lp.textContent=Math.round(from+(to-from)*k);if(k<1)requestAnimationFrame(st)};requestAnimationFrame(st)}};
+UI.lunge=async(aid,tid)=>{if(window.__fast)return;const a=rectOf(aid),t=rectOf(tid);if(!a||!t)return;const dx=(t.x-a.x)*.78,dy=(t.y-a.y)*.78;a.el.style.zIndex=20;
+ const anim=a.el.animate([{transform:getComputedStyle(a.el).transform==='none'?'translate(0,0)':getComputedStyle(a.el).transform},{transform:`translate(${dx*.1}px,${-dy*.04}px) scale(1.05)`,offset:.2},{transform:`translate(${dx}px,${dy}px) scale(1.18)`,offset:.55},{transform:getComputedStyle(a.el).transform==='none'?'translate(0,0)':getComputedStyle(a.el).transform}],{duration:620,easing:'ease-in-out'});
+ await sleep(340);const fl=E(`<div style="position:absolute;left:${t.x}px;top:${t.y}px;width:90px;height:90px;border-radius:50%;transform:translate(-50%,-50%);background:radial-gradient(#fff,#ffd21f88 40%,#0000 70%);animation:num .5s ease-out forwards"></div>`);fxLayer().appendChild(fl);setTimeout(()=>fl.remove(),520);UI.sfx('hit');
+ await anim.finished.catch(()=>{});a.el.style.zIndex=''};
+UI.zapFx=async(aid,tid)=>{if(window.__fast)return;const a=rectOf(aid),t=rectOf(tid);if(!a||!t)return;const len=Math.hypot(t.x-a.x,t.y-a.y),ang=Math.atan2(t.y-a.y,t.x-a.x)*180/Math.PI;const r=E(`<div class="ray" style="left:${a.x}px;top:${a.y}px;width:${len}px;transform:rotate(${ang}deg)"></div>`);fxLayer().appendChild(r);UI.sfx('shoot');setTimeout(()=>r.remove(),480);await sleep(300)};
+UI.die=async(list)=>{if(window.__fast)return;const ps=[];list.forEach(c=>{const el=elOf(c.uid);if(el)ps.push(el.animate([{opacity:1,filter:'none'},{opacity:.9,filter:'brightness(4) saturate(0)',offset:.3},{opacity:0,filter:'brightness(8)',transform:'scale(.6) translateY(-14px)'}],{duration:620,fill:'forwards'}).finished.catch(()=>{}))});await Promise.all(ps)};
+UI.banner=async(t,c,ms)=>{const b=E(`<div class="ban" style="--bc:${c||'#ffd21f'};--bd:${(ms||1000)}ms">${t}</div>`);fxLayer().appendChild(b);await sleep(ms||1000);b.remove()};
+UI.input=()=>new Promise(res=>{UI.resolve=r=>{UI.resolve=null;res(r)};});
+UI.pick=(list,mustPick)=>new Promise(res=>{const prompt=UI.pickPrompt||'Choose a target.';UI.tg={list,prompt:(UI.pickMsg||'Choose a target.'),res:v=>{UI.tg=null;UI.pickMsg=null;UI.draw();res(v)}};if(!list.length){UI.tg=null;res(null);return}UI.draw()});
+UI.discard=(n,msg)=>new Promise(res=>{const need=typeof n==='number'?n:1;UI.discardMode={res:c=>{UI.discardMode=null;UI.hintTxt='';UI.draw();res(c)}};
+ const hb=ov.querySelector('.hint');UI.draw();setTimeout(()=>{const h=ov.querySelector('.hint');if(h)h.innerHTML='<b style="color:#ffd21f">'+(typeof n==='string'?n:msg||('Discard down to '+HAND_MAX+'. Tap a card to discard.'))+'</b>'},30)});
+UI.mulligan=()=>new Promise(res=>{if(G2.auto)return res(true);const P=G2.p[0];const cnt=()=>P.hand.filter(c=>c.kind==='node').length;
+ const m=modal(`<h2>Opening hand</h2><p class="sm">${cnt()} Nodes · ${P.hand.length-cnt()} Digimon. ${P.mull?'Mulligan '+P.mull+': after keeping, you put '+P.mull+' card(s) on the bottom.':'Keep it, or mulligan for a fresh seven.'}</p><div class="hand2">${P.hand.map(c=>cardH(c)).join('')}</div><div class="row"><button class="go" id="kp">Keep</button><button class="go sec" id="ml" ${P.mull>=3?'disabled':''}>Mulligan</button></div>`);
+ m.querySelector('#kp').onclick=()=>{m.remove();res(true)};m.querySelector('#ml').onclick=()=>{m.remove();res(false)}});
+UI.result=(w,dp,card)=>new Promise(res=>{const t=w===0?'VICTORY':w===1?'DEFEATED':'DRAW';const m=modal(`<h2 style="font-size:34px;text-align:center;color:${w===0?'#5dff7a':w===1?'#ff7a7a':'#ffd21f'}">${t}</h2><p style="text-align:center">${G2.over.why}</p><p style="text-align:center">${dp?'+'+dp+' data points':''}</p>${card?`<div style="display:flex;justify-content:center;--cw:100px">${cardH(mkDigi(card,true))}</div><p style="text-align:center" class="sm">New card: ${nameOf(mkDigi(card,true))}</p>`:''}<div class="row"><button class="go" id="rm">Rematch</button><button class="go sec" id="ex">Exit</button></div>`);
+ m.querySelector('#rm').onclick=()=>{m.remove();res();startMatch(G2.cup)};m.querySelector('#ex').onclick=()=>{res();closeDuel()}});
+
+/* ---------- player-driven actions ---------- */
+async function playerSkill(c){if(!canSkill(0,c))return;UI.busy=1;UI.sel=null;
+ const E1=G2.p[1];const list=[];crit(E1).forEach(x=>list.push({k:'c',uid:x.uid}));list.push({k:'f',s:1});
+ UI.pickMsg=c.sk.n+': '+c.sk.dmg+' damage. Choose a target.';const t=await UI.pick(list);UI.busy=0;
+ if(!t){UI.draw();return}UI.busy=1;await useSkill(0,c,t);UI.busy=0;await UI.draw()}
+
+/* ---------- lifecycle ---------- */
+function ensure(){if(!styled){styled=true;const s=document.createElement('style');s.textContent=CSS;document.head.appendChild(s)}
+ if(!ov){ov=document.createElement('div');ov.id='dl';document.body.appendChild(ov)}}
+function closeDuel(){if(G2){G2.over=G2.over||{win:-2};if(UI.resolve)UI.resolve('next');if(UI.tg)UI.tg.res(null);G2.dead=true}G2=null;UI.sel=null;UI.tg=null;UI.busy=0;UI.discardMode=null;if(ov){ov.remove();ov=null}const ib=document.getElementById('invBtn');if(ib)ib.style.display='';try{render0()}catch(e){}}
+function render0(){if(typeof go==='function'&&scr==='menu')go('menu')}
+function shell(){ov.innerHTML=`<div class="top"><b>DIGI DUEL</b><button class="go sec" id="dCon" style="padding:4px 12px;font-size:12px">Concede</button><span class="sm">${G2.cup.n}</span></div><div class="mn"><aside class="sd"><div class="det"></div><div class="logx"></div></aside><section class="fl"></section></div><div class="fxl"></div>`;
+ ov.querySelector('#dCon').onclick=()=>{const m=modal(`<h2>Concede?</h2><p class="sm">You will lose this duel.</p><div class="row"><button class="go red" id="y">Concede</button><button class="go sec" data-x>Keep playing</button></div>`);m.querySelector('#y').onclick=()=>{m.remove();if(G2&&!G2.over){G2.over={win:1,why:'You conceded.'};if(UI.tg)UI.tg.res(null);if(UI.resolve)UI.resolve('next');if(UI.discardMode)UI.discardMode.res(G2.p[0].hand[0])}}}}
+async function startMatch(cup,auto){ensure();UID=1;const me=newSide('You',false,buildPlayerDeck()),ai=newSide(FOES[rint(FOES.length)],true,buildAIDeck(cup));
+ if(auto){me.ai=true;me.name='Bot'}
+ G2={p:[me,ai],cup,act:0,turn:0,phase:'draw',prio:false,atk:[],blk:{},log:[],over:null,first:0,auto:!!auto};UI.sel=null;UI.tg=null;UI.busy=0;UI.hov=null;UI.blkSel=null;
+ const ib=document.getElementById('invBtn');if(ib)ib.style.display='none';
+ shell();
+ const mine=G2;
+ try{await runDuel()}catch(e){console.error(e);if(G2===mine&&ov){modal('<h2>Duel error</h2><p class="sm">'+String(e&&e.message||e)+'</p><div class="row"><button class="go" data-x id="exx">Exit</button></div>').querySelector('#exx').onclick=closeDuel}}}
+
+/* ---------- menu / deck builder ---------- */
+function openLobby(){ensure();ov.innerHTML='';G2=null;const dk=validDeck(),n=Object.values(dk).reduce((a,b)=>a+b,0);
+ ov.style.cssText='';ov.innerHTML=`<div class="top"><b>DIGI DUEL</b><button class="go sec" id="lx" style="padding:4px 12px;font-size:12px">Back</button></div><div style="flex:1;overflow:auto;padding:14px;max-width:760px;margin:0 auto;width:100%">
+ <p style="margin:0 0 8px;color:#8ac8ff">Duel with the cards you've collected. Yu-Gi-Oh style field, Magic: The Gathering Arena rules: Data Nodes, Digivolve, Haste, Flying, combat tricks and blockers.</p>
+ <p class="sm">Your deck: <b style="color:#5dff7a">${n}</b>/${DECK_D} Digimon cards + ${NODE_N} Data Nodes. ${n<DECK_D?'Empty slots are filled with loaner cards for each duel. Collect cards in runs and boosters to build your own deck.':''}  Record: ${S.duelWins||0} wins in ${S.duelPlayed||0} duels.</p>
+ <div class="dslots">${S.duelDecks.map((d,i)=>{const c=Object.values(pruneDeck(d.cards,owned())).reduce((a,b)=>a+b,0);return `<button class="dslot ${i===S.duelSlot?'on':''}" data-sl="${i}"><b>${i===S.duelSlot?'\u25B6 ':''}${String(d.name).replace(/[<>&]/g,'')}</b><small>${c?c+'/'+DECK_D+' cards':'empty \u00B7 auto deck'}</small></button>`}).join('')}</div>
+ <div class="row" style="justify-content:flex-start;display:flex;gap:8px;flex-wrap:wrap;margin:10px 0"><button class="go sec" id="lDeck">Build / edit decks</button><button class="go sec" id="lAuto">Auto-build into this slot</button><button class="go sec" id="lHow">How to play</button></div>
+ <h3 style="font-family:Bungee,Impact,sans-serif;font-weight:400;color:#ffd21f;margin:10px 0 4px">Choose an opponent</h3><div class="dlm" style="position:static;background:none;padding:0;display:block"><div class="cups">${CUPS.map(c=>`<button class="cup" data-c="${c.id}"><b>${c.n}</b> · win ${c.dp} DP + a card drop chance<small>${c.desc}</small></button>`).join('')}</div></div></div><div class="fxl"></div>`;
+ ov.querySelector('#lx').onclick=closeDuel;
+ ov.querySelectorAll('.cup').forEach(b=>b.onclick=()=>startMatch(CUPS.find(c=>c.id===b.dataset.c)));
+ ov.querySelector('#lAuto').onclick=()=>{S.duelDecks[S.duelSlot].cards=autoDeck();save();toast('Deck rebuilt from your strongest cards');openLobby()};
+ ov.querySelectorAll('[data-sl]').forEach(b=>b.onclick=()=>{S.duelSlot=+b.dataset.sl;save();openLobby()});
+ ov.querySelector('#lDeck').onclick=openDeck;ov.querySelector('#lHow').onclick=howTo}
+function howTo(){modal(`<h2>How to play</h2><div style="max-width:560px;font-size:14px;line-height:1.45">
+<p><b>Goal.</b> Reduce your opponent from ${LIFE0} life to 0. You draw 7 cards (mulligan if it's bad) and draw one each turn. Hand limit ${HAND_MAX}.</p>
+<p><b>Data Nodes.</b> Play one Node per turn. Each gives 1 Data. Digimon cost Data (Baby/In-Training 1, Rookie 2, Champion 3–4, Ultimate 5–6, Mega 6–7).</p>
+<p><b>Summon.</b> Tap a card in hand, then a green zone. You have ${BOARD_N} zones. New Digimon are asleep (zZ) and can't attack until your next turn, unless they have Haste.</p>
+<p><b>Digivolve.</b> Cast a Digimon of the next stage onto your lower-stage Digimon for 2 less Data. It keeps the rested state and skips summoning sickness.</p>
+<p><b>Battle.</b> Tap your Digimon to attack. The foe picks blockers, then both sides get a window for ⚡ Skills before damage. ATK is power, HP is toughness; damage heals at end of turn.</p>
+<p><b>⚡ Skills.</b> Pay 2 Data: your Digimon deals its skill damage to any target, once per turn, at instant speed. Ultimates and Megas also have a Deploy blast when they arrive.</p>
+<p><b>Keywords.</b> ${KWO.map(k=>KWI[k][0]+' '+k+' ('+KWI[k][2].replace(/\.$/,'')+')').join('; ')}.</p>
+<p class="sm">Hover a card (or long-press on touch) to read it. Foil cards get +1/+1 and card levels add stats.</p></div><div class="row"><button class="go" data-x>Got it</button></div>`)}
+function openDeck(){ensureDecks();const o=owned(),keys=Object.keys(o).sort((x,y)=>keyPw(y)-keyPw(x));
+ const work=S.duelDecks.map(d=>({name:d.name,cards:pruneDeck(d.cards,o)})),dirty=[false,false,false];let cur=S.duelSlot,filt='All',qs='';const costs=new Set();
+ const tot=i=>Object.values(work[i].cards).reduce((x,y)=>x+y,0),cnt=k=>work[cur].cards[k]||0;
+ const m=modal('');const pn=m.querySelector('.pn');pn.classList.add('dbp');
+ pn.innerHTML=`<div class="dbhd"><h2>Deck builder</h2><div class="dtabs" id="dtabs"></div>
+  <div class="dnm"><input id="dname" maxlength="16" placeholder="Deck name" autocomplete="off"><select id="dcopy"></select></div><div id="dstat" class="sm"></div>
+  <div class="dfil"><div id="dchips" class="chips"></div><div id="dkw" class="chips" style="width:100%"></div><div id="dcost" class="chips" style="width:100%"></div><input id="dq" placeholder="Search name, skill or ability (lifelink, trample\u2026)" autocomplete="off"></div></div>
+  <div class="dgrid" id="dgrid"></div>
+  <div class="row"><button class="go sec" id="dc">Clear</button><button class="go sec" id="da">Auto-fill rest</button><button class="go" id="ds">Save deck</button><button class="go sec" id="dsa">Save all</button><button class="go sec" id="dx">Close</button></div>`;
+ const $q=x=>pn.querySelector(x);
+ const stage=k=>stI(D(k.replace('*','')).st);
+ function paintTabs(){$q('#dtabs').innerHTML=work.map((w,i)=>`<button class="dtab ${i===cur?'on':''}" data-t="${i}"><b>${i===S.duelSlot?'\u2605 ':''}${String(w.name).replace(/[<>&]/g,'')}${dirty[i]?' *':''}</b><small>${tot(i)}/${DECK_D}</small></button>`).join('');
+  $q('#dtabs').querySelectorAll('[data-t]').forEach(b=>b.onclick=()=>{cur=+b.dataset.t;$q('#dname').value=work[cur].name;paintAll()})}
+ function paintCopy(){const sel=$q('#dcopy');sel.innerHTML='<option value="">Copy from\u2026</option>'+work.map((w,i)=>i===cur?'':`<option value="${i}">${String(w.name).replace(/[<>&]/g,'')} (${tot(i)})</option>`).join('')}
+ function paintStat(){const c=work[cur].cards,st=[0,0,0,0,0];let n=0,cs=0;for(const k in c){const si=stage(k);st[si]+=c[k];n+=c[k];cs+=c[k]*mkDigi(k).cost}
+  $q('#dstat').innerHTML=`<span class="dim">Tap a card to read what it does.</span><br>Digimon: <b style="color:${n===DECK_D?'#5dff7a':'#ffd21f'}">${n}/${DECK_D}</b> \u00B7 max ${COPY_MAX} copies \u00B7 ${NODE_N} Data Nodes added automatically \u00B7 avg cost ${n?(cs/n).toFixed(1):'-'}${n<DECK_D?' \u00B7 empty slots use loaners':''}<br>`+STG.map((t,i)=>`<span style="color:${STAGE_COL[i]}">${t}: ${st[i]}</span>`).join(' \u00B7 ')+(n&&S.duelSlot===cur&&!dirty[cur]?' \u00B7 <span style="color:#5dff7a">active deck</span>':'')}
+ function paintChips(){$q('#dchips').innerHTML=['All'].concat(STG).map(t=>`<button class="chip ${t===filt?'on':''}" data-f="${t}">${t}</button>`).join('');
+  $q('#dchips').querySelectorAll('[data-f]').forEach(b=>b.onclick=()=>{filt=b.dataset.f;paintChips();paintGrid()})}
+ const lev=(a,b)=>{const r=[];for(let i=0;i<=a.length;i++){r[i]=[i];for(let j=1;j<=b.length;j++)r[i][j]=i?Math.min(r[i-1][j]+1,r[i][j-1]+1,r[i-1][j-1]+(a[i-1]===b[j-1]?0:1)):j}return r[a.length][b.length]};
+ const tagC={};const tagsOf=k=>tagC[k]||(tagC[k]=(()=>{const c=mkDigi(k),d=c.d;return{kw:c.kw.map(x=>x.toLowerCase()),txt:(d.n+' '+d.st+' '+c.sk.n+' '+(k.endsWith('*')?'foil':'')+(c.deploy?' deploy':'')).toLowerCase()}})());
+ const kwHit=(t,w)=>{if(w.length<3)return false;if(t.kw.some(x=>x.startsWith(w)))return true;if(w.length>=5)return t.kw.some(x=>{const d=lev(w,x);return d<=Math.max(2,Math.floor(w.length*.4))||(w[0]===x[0]&&d<=Math.floor(w.length*.45))});return false};
+ function matchQ(k){if(!qs)return true;const t=tagsOf(k);return qs.split(/\s+/).every(w=>t.txt.includes(w)||kwHit(t,w))}
+ function paintGrid(){const l=keys.filter(k=>(filt==='All'||D(k.replace('*','')).st===filt)&&matchQ(k)&&(!costs.size||costs.has(mkDigi(k).cost)));
+  $q('#dgrid').innerHTML=l.map(k=>{const c=mkDigi(k);return `<div data-k="${k}">${cardH(c)}<div class="ct"><button data-m="${k}">\u2212</button><b data-n="${k}">${cnt(k)}</b><button data-p="${k}">+</button></div><span class="sm">own ${o[k]}</span></div>`}).join('')||'<p class="sm">No cards match.</p>';
+  $q('#dgrid').querySelectorAll('[data-k] .dc').forEach(e=>e.onclick=()=>showCard(e.parentNode.dataset.k));
+  $q('#dgrid').querySelectorAll('[data-p]').forEach(b=>b.onclick=()=>bump(b.dataset.p,1));
+  $q('#dgrid').querySelectorAll('[data-m]').forEach(b=>b.onclick=()=>bump(b.dataset.m,-1))}
+ function showCard(k){const mm=modal(`<div class="cdet">${detailH(mkDigi(k))}<p class="sm">You own ${o[k]} \u00B7 in this deck: <b id="cdn">${cnt(k)}</b>/${Math.min(o[k],COPY_MAX)}</p><div class="row"><button class="go sec" id="cdm">\u2212 Remove</button><button class="go sec" id="cdp">+ Add</button><button class="go" data-x>Close</button></div></div>`);
+  const up=()=>{mm.querySelector('#cdn').textContent=cnt(k)};
+  mm.querySelector('#cdm').onclick=()=>{bump(k,-1);up()};mm.querySelector('#cdp').onclick=()=>{bump(k,1);up()}}
+ function bump(k,d){const c=work[cur].cards,v=(c[k]||0)+d;if(v<0||v>Math.min(o[k],COPY_MAX))return;if(d>0&&tot(cur)>=DECK_D){toast('Deck is full ('+DECK_D+')');return}
+  if(v)c[k]=v;else delete c[k];dirty[cur]=true;const e=$q('[data-n="'+k+'"]');if(e)e.textContent=v;paintStat();paintTabs()}
+ function paintKw(){$q('#dkw').innerHTML=KWO.map(k=>`<button class="chip ${qs===k.toLowerCase()?'on':''}" data-kw="${k}" title="${KWI[k][2]}">${KWI[k][0]} ${k}</button>`).join('');
+  $q('#dkw').querySelectorAll('[data-kw]').forEach(b=>b.onclick=()=>{const v=b.dataset.kw.toLowerCase();qs=qs===v?'':v;$q('#dq').value=qs;paintKw();paintGrid()})}
+ function paintCost(){const have=new Set(keys.map(k=>mkDigi(k).cost));const mx=Math.max(7,...have);let h='<span class="sm" style="align-self:center">Cost:</span>';
+  for(let c=1;c<=mx;c++)h+=`<button class="chip ${costs.has(c)?'on':''}" data-co="${c}" ${have.has(c)?'':'disabled style="opacity:.35"'}>${c}</button>`;
+  h+=`<button class="chip" data-co="0" ${costs.size?'':'disabled style="opacity:.35"'}>Any</button>`;$q('#dcost').innerHTML=h;
+  $q('#dcost').querySelectorAll('[data-co]').forEach(b=>b.onclick=()=>{const c=+b.dataset.co;if(!c)costs.clear();else if(costs.has(c))costs.delete(c);else costs.add(c);paintCost();paintGrid()})}
+ function paintAll(){paintCost();paintKw();paintTabs();paintCopy();paintStat();paintChips();paintGrid()}
+ $q('#dname').oninput=e=>{work[cur].name=e.target.value.slice(0,16);dirty[cur]=true;paintTabs()};
+ $q('#dname').onblur=e=>{if(!work[cur].name.trim()){work[cur].name='Deck '+(cur+1);e.target.value=work[cur].name;paintTabs()}};
+ $q('#dq').oninput=e=>{qs=e.target.value.trim().toLowerCase();paintKw();paintGrid()};
+ $q('#dcopy').onchange=e=>{const i=e.target.value;if(i==='')return;work[cur].cards=Object.assign({},work[+i].cards);dirty[cur]=true;paintAll()};
+ $q('#dc').onclick=()=>{work[cur].cards={};dirty[cur]=true;paintAll()};
+ $q('#da').onclick=()=>{const c=work[cur].cards,cap=[24,24,24,5,3],sc=[0,0,0,0,0];let n=tot(cur);for(const k in c)sc[stage(k)]+=c[k];
+  for(const k of keys){const si=stage(k);let t=Math.min(o[k],COPY_MAX)-(c[k]||0);while(t>0&&n<DECK_D&&sc[si]<cap[si]){c[k]=(c[k]||0)+1;sc[si]++;n++;t--}}dirty[cur]=true;paintAll()};
+ const commit=i=>{S.duelDecks[i]={name:(work[i].name||'').trim()||'Deck '+(i+1),cards:Object.assign({},work[i].cards)};dirty[i]=false};
+ $q('#ds').onclick=()=>{commit(cur);S.duelSlot=cur;work[cur].name=S.duelDecks[cur].name;$q('#dname').value=work[cur].name;save();toast('Saved '+work[cur].name+' (now your active deck)');paintAll()};
+ $q('#dsa').onclick=()=>{for(let i=0;i<3;i++){commit(i);work[i].name=S.duelDecks[i].name}S.duelSlot=cur;save();toast('All 3 decks saved');m.remove();openLobby()};
+ $q('#dx').onclick=()=>{if(dirty.some(Boolean)&&!confirm('Close and discard unsaved changes?'))return;m.remove();openLobby()};
+ $q('#dname').value=work[cur].name;paintAll()}
+
+document.head.insertAdjacentHTML('beforeend',`<style>.dslots{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:8px 0}.dslot,.dtab{display:flex;flex-direction:column;align-items:center;gap:1px;padding:8px 6px;border-radius:8px;border:2px solid #2a4a7a;background:#0d1420;color:#cfe;cursor:pointer;font:inherit}.dslot b,.dtab b{font-size:13px;line-height:1.2}.dslot small,.dtab small{font-size:11px;opacity:.7}.dslot.on,.dtab.on{border-color:#ffd21f;background:#1c2a14}.dbp{width:min(96vw,980px);max-width:96vw}.dbhd{position:sticky;top:-14px;z-index:3;background:#0d1420;padding:6px 0 8px;margin-bottom:6px;border-bottom:1px solid #2a4a7a}.dbhd h2{margin:0 0 6px}.dtabs{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}.dnm{display:flex;gap:6px;margin:8px 0}.dnm input,.dfil input,.dnm select{background:#142238;color:#fff;border:1px solid #2a4a7a;border-radius:6px;padding:7px 9px;font:14px sans-serif;min-width:0}.dnm input{flex:1}.dfil{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-top:6px}.dfil input{flex:1;min-width:120px}.chips{display:flex;gap:4px;flex-wrap:wrap}.chip{padding:4px 9px;border-radius:14px;border:1px solid #2a4a7a;background:#0d1420;color:#cfe;font-size:12px;cursor:pointer}.chip.on{border-color:#ffd21f;color:#ffd21f}.dlm .dgrid .dc{cursor:pointer}.dim{color:#8ac8ff}.cdet{max-width:340px;margin:0 auto}.cdet p{margin:6px 0;font-size:14px;line-height:1.4}.cdet h4{margin:10px 0 4px;font-size:18px;color:#ffd21f}.dlm .dgrid .ct{flex-direction:row;min-height:0;width:auto;padding:0;border:0;background:none;gap:8px}.dlm .dgrid .ct b{font-size:15px;min-width:1.2em;text-align:center}</style>`);
+window.DUEL={open:openLobby,_t:{mkDigi,loaners,CUPS,autoDeck,owned,auto:async(cup)=>{ensure();await startMatch(cup,true);return G2&&G2.over},get G(){return G2},UI}};
+const _mn3=menu;menu=function(a){_mn3(a);const mn=a.querySelector('.menu');if(mn){mn.insertAdjacentHTML('beforeend','<button class="btn pri" id="m10" style="border-color:#ffd21f">Digi Duel · Card Battle</button>');const b=document.getElementById('m10');if(b)b.onclick=openLobby}};
+})();
+
 /* ===== v40: ONLINE CO-OP (2-4 players) =====
  Host runs the world (spawns, enemy AI, bosses) and streams a compact snapshot through room presence.
  Guests mirror those enemies, fight them locally and stream back the damage they dealt.
